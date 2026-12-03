@@ -245,11 +245,14 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
         else
             m->envelope *= 0.86f;
     } else {
-        /* REACTIVE_SFX: Gunfire / loud transient spikes */
+        /* REACTIVE_SFX: Gunfire / loud transient spikes with real body (rejects thin reload clicks) */
         float full_rms = (frame_count > 0) ? sqrtf(full_sq / (float)frame_count) : 0.0f;
-        float signal = 0.65f * full_peak + 0.35f * full_rms;
+        float bass_rms = (frame_count > 0) ? sqrtf(bass_sq / (float)frame_count) : 0.0f;
+        float signal = 0.70f * full_rms + 0.30f * full_peak;
+        float bass_sig = 0.60f * bass_rms + 0.40f * bass_peak;
 
-        float min_gate = 0.16f - sens * 0.11f;
+        float min_gate = 0.36f - sens * 0.30f;
+        float bass_gate = 0.055f - sens * 0.045f;
         float ratio_mult = 2.8f - sens * 1.3f;
         float thresh = m->noise_floor * ratio_mult;
         if (min_gate > thresh)
@@ -271,7 +274,7 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
         }
 
         float punch = signal - thresh;
-        if (punch > 0.0f) {
+        if (punch > 0.0f && bass_sig >= bass_gate) {
             float span = 0.24f - sens * 0.14f;
             if (span < 0.05f) span = 0.05f;
             target = punch / span;
