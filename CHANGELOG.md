@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `af9b95d` — Top-Right Action Buttons, Cycling Theme Icon Button & Bottom Padding
+
+- **Commit:** `af9b95d`
+- **Modified Files:**
+  - `src/main.cpp`
+- **Behavior:**
+  - Moved the **Apply** and **Refresh** buttons to the top-right of the window, across from the connection indicator and status message.
+  - Moved the theme selector to the bottom-right footer row as a single compact button with a custom icon (half-circle for Auto, crescent moon for Dark, sun for Light) that cycles through modes on click.
+  - Removed the separate middle button row and added extra bottom padding below the checkboxes and theme button.
+
+---
+
 ## `f4e6f87` — UI Layout Polish, No-Scroll Panels & Control Sizing
 
 - **Commit:** `f4e6f87`
