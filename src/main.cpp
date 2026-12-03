@@ -81,7 +81,7 @@ static int               g_default_brightness = 43;
 static int               g_default_mode_idx = 1;
 static int               g_brightness = 43; /* 0..100 percentage */
 static int               g_mode_idx = 1;
-static bool              g_sound_reactive = false;
+static int               g_reactive_mode = REACTIVE_OFF;
 static int               g_sound_sensitivity = 50; /* 0..100 */
 static StatusMsgId       g_status_id = MSG_PLUG_USB;
 static int               g_status_arg1 = 0;
@@ -103,7 +103,7 @@ static bool     g_pending_refresh_apply = false;
 static bool     g_pending_apply = false;
 static int      g_pending_brightness = 43;
 static int      g_pending_mode_idx = 1;
-static bool     g_pending_sound_reactive = false;
+static int      g_pending_reactive_mode = REACTIVE_OFF;
 static uint64_t g_pending_device_id = 0;
 
 /* UI / Win32 state (main thread only) */
@@ -128,7 +128,7 @@ struct UiSnapshot {
     uint64_t    selected_device_id;
     int         brightness;
     int         mode_idx;
-    bool        sound_reactive;
+    int         reactive_mode;
     int         sound_sensitivity;
     bool        controller_present;
     bool        worker_busy;
@@ -164,6 +164,12 @@ static int ClampThemeMode(int value)
 static int ClampLanguage(int value)
 {
     if (value < 0 || value >= LANG_COUNT) return LANG_EN;
+    return value;
+}
+
+static int ClampReactiveMode(int value)
+{
+    if (value < REACTIVE_OFF || value > REACTIVE_MUSIC) return REACTIVE_OFF;
     return value;
 }
 
@@ -246,7 +252,7 @@ static void SaveConfigLocked()
     fprintf(f, "[xbledctl]\n");
     fprintf(f, "brightness_pct=%d\n", ClampBrightness(g_brightness));
     fprintf(f, "mode=%d\n", ClampModeIdx(g_mode_idx));
-    fprintf(f, "sound_reactive=%d\n", g_sound_reactive ? 1 : 0);
+    fprintf(f, "reactive_mode=%d\n", ClampReactiveMode(g_reactive_mode));
     fprintf(f, "sound_sensitivity=%d\n", ClampBrightness(g_sound_sensitivity));
     fprintf(f, "start_with_windows=%d\n", g_start_with_windows ? 1 : 0);
     fprintf(f, "minimize_to_tray=%d\n", g_minimize_to_tray ? 1 : 0);
@@ -268,7 +274,7 @@ static void LoadConfigLocked()
 {
     g_brightness = HardwareToPctBrightness(LED_BRIGHTNESS_DEFAULT);
     g_mode_idx = 1;
-    g_sound_reactive = false;
+    g_reactive_mode = REACTIVE_OFF;
     g_sound_sensitivity = 50;
     g_start_with_windows = true;
     g_minimize_to_tray = true;
@@ -293,8 +299,10 @@ static void LoadConfigLocked()
             g_brightness = HardwareToPctBrightness(val);
         else if (sscanf_s(line, "mode=%d", &val) == 1)
             g_mode_idx = ClampModeIdx(val);
+        else if (sscanf_s(line, "reactive_mode=%d", &val) == 1)
+            g_reactive_mode = ClampReactiveMode(val);
         else if (sscanf_s(line, "sound_reactive=%d", &val) == 1)
-            g_sound_reactive = (val != 0);
+            g_reactive_mode = (val != 0) ? REACTIVE_SFX : REACTIVE_OFF;
         else if (sscanf_s(line, "sound_sensitivity=%d", &val) == 1)
             g_sound_sensitivity = ClampBrightness(val);
         else if (sscanf_s(line, "start_with_windows=%d", &val) == 1)
@@ -464,7 +472,8 @@ static void FormatStatusText(const UiSnapshot &snap, const LangStrings *L, char 
     case MSG_LED_SET:           snprintf(buf, buf_sz, L->msg_led_set_fmt, L->modes[ClampModeIdx(snap.status_arg1)], snap.status_arg2); break;
     case MSG_FAILED_UPDATE:     snprintf(buf, buf_sz, "%s", L->msg_failed_update); break;
     case MSG_CTRL_SELECTED:     snprintf(buf, buf_sz, "%s", L->msg_ctrl_selected); break;
-    case MSG_SOUND_REACTIVE_ON: snprintf(buf, buf_sz, L->msg_sound_reactive_fmt, snap.status_arg1); break;
+    case MSG_SFX_REACTIVE_ON:   snprintf(buf, buf_sz, L->msg_sfx_reactive_fmt, snap.status_arg1); break;
+    case MSG_MUSIC_REACTIVE_ON: snprintf(buf, buf_sz, L->msg_music_reactive_fmt, snap.status_arg1); break;
     default:                    snprintf(buf, buf_sz, "%s", L->msg_plug_usb); break;
     }
 }
@@ -494,7 +503,7 @@ static void PostApplyCommand()
     g_pending_apply = true;
     g_pending_brightness = ClampBrightness(g_brightness);
     g_pending_mode_idx = ClampModeIdx(g_mode_idx);
-    g_pending_sound_reactive = g_sound_reactive;
+    g_pending_reactive_mode = ClampReactiveMode(g_reactive_mode);
     g_pending_device_id = g_selected_device_id;
     SetStatusLocked(MSG_APPLYING, STATUS_INFO);
     LeaveCriticalSection(&g_state_cs);
@@ -509,7 +518,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
 
     AudioReactiveMonitor audio = {};
     bool anim_active = false;
-    bool anim_is_audio = false;
+    int anim_reactive_mode = REACTIVE_OFF;
     uint64_t anim_device_id = 0;
     int anim_mode_idx = 1;
     int anim_target_hw = 0;
@@ -521,7 +530,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
         if (anim_active) {
             xbox_close(&g_ctrl);
             anim_active = false;
-            anim_is_audio = false;
+            anim_reactive_mode = REACTIVE_OFF;
             anim_last_hw = -1;
             anim_dither_err = 0.0f;
         }
@@ -531,20 +540,20 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
     };
 
     for (;;) {
-        DWORD wait_ms = anim_active ? 16 : INFINITE;
+        DWORD wait_ms = anim_active ? (anim_reactive_mode != REACTIVE_OFF ? 8 : 16) : INFINITE;
         DWORD wait_res = WaitForSingleObject(g_worker_event, wait_ms);
 
         if (wait_res == WAIT_TIMEOUT && anim_active) {
             int step_hw = 0;
             bool finished_ramp = false;
 
-            if (anim_is_audio) {
+            if (anim_reactive_mode != REACTIVE_OFF) {
                 EnterCriticalSection(&g_state_cs);
                 int sens = g_sound_sensitivity;
                 LeaveCriticalSection(&g_state_cs);
 
-                float pulse = AudioReactiveSample(&audio, sens);
-                float curved = powf(pulse, 1.35f);
+                float pulse = AudioReactiveSample(&audio, anim_reactive_mode, sens);
+                float curved = (anim_reactive_mode == REACTIVE_SFX) ? pulse : powf(pulse, 1.2f);
                 step_hw = (int)lroundf((float)anim_target_hw * curved);
                 if (step_hw > anim_target_hw)
                     step_hw = anim_target_hw;
@@ -620,7 +629,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
             bool do_apply = false;
             int apply_pct = 0;
             int apply_mode_idx = 1;
-            bool apply_sound = false;
+            int apply_reactive_mode = REACTIVE_OFF;
             uint64_t apply_device_id = 0;
 
             EnterCriticalSection(&g_state_cs);
@@ -636,7 +645,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                 do_apply = true;
                 apply_pct = g_pending_brightness;
                 apply_mode_idx = g_pending_mode_idx;
-                apply_sound = g_pending_sound_reactive;
+                apply_reactive_mode = g_pending_reactive_mode;
                 apply_device_id = g_pending_device_id;
                 g_pending_apply = false;
                 g_worker_busy = true;
@@ -683,7 +692,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                     SetDiscoveredDevicesLocked(ids, count);
                     int target_count = g_device_count;
                     uint64_t sel_id = g_selected_device_id;
-                    bool sound_on = g_sound_reactive;
+                    int r_mode = ClampReactiveMode(g_reactive_mode);
                     for (int i = 0; i < target_count; i++) {
                         targets[i].id = g_device_ids[i];
                         targets[i].pct = g_default_brightness;
@@ -691,7 +700,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                         GetProfileValueLocked(targets[i].id, &targets[i].pct, &targets[i].mode_idx);
                         targets[i].mode_idx = ClampModeIdx(targets[i].mode_idx);
                         targets[i].pct = ClampBrightness(targets[i].pct);
-                        if (targets[i].mode_idx == 0 && !sound_on)
+                        if (targets[i].mode_idx == 0 && r_mode == REACTIVE_OFF)
                             targets[i].pct = 0;
                     }
                     LeaveCriticalSection(&g_state_cs);
@@ -706,7 +715,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                             failed++;
                             continue;
                         }
-                        bool is_anim = (sound_on || IsSoftwareFadeMode(targets[i].mode_idx)) && hw > 0;
+                        bool is_anim = (r_mode != REACTIVE_OFF || IsSoftwareFadeMode(targets[i].mode_idx)) && hw > 0;
                         uint8_t init_mode = is_anim ? LED_MODE_OFF : MODE_VALUES[targets[i].mode_idx];
                         uint8_t init_hw = is_anim ? 0 : (uint8_t)hw;
                         bool ok = xbox_set_led(&g_ctrl, init_mode, init_hw);
@@ -722,10 +731,10 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                         }
                     }
 
-                    if (applied > 0 && (sound_on || IsSoftwareFadeMode(sel_mode)) && sel_hw > 0) {
+                    if (applied > 0 && (r_mode != REACTIVE_OFF || IsSoftwareFadeMode(sel_mode)) && sel_hw > 0) {
                         if (xbox_open_device(&g_ctrl, sel_id)) {
                             anim_active = true;
-                            anim_is_audio = sound_on;
+                            anim_reactive_mode = r_mode;
                             anim_device_id = sel_id;
                             anim_mode_idx = sel_mode;
                             anim_target_hw = sel_hw;
@@ -749,8 +758,9 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                 }
             } else if (do_apply) {
                 int mode_idx = ClampModeIdx(apply_mode_idx);
+                int r_mode = ClampReactiveMode(apply_reactive_mode);
                 int pct = ClampBrightness(apply_pct);
-                int send_pct = (mode_idx == 0 && !apply_sound) ? 0 : pct;
+                int send_pct = (mode_idx == 0 && r_mode == REACTIVE_OFF) ? 0 : pct;
                 int send_hw = PctToHardwareBrightness(send_pct);
 
                 if (apply_device_id == 0) {
@@ -758,7 +768,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                     EnterCriticalSection(&g_state_cs);
                     SetStatusLocked(MSG_NO_CTRL_SELECTED, STATUS_ERROR);
                     LeaveCriticalSection(&g_state_cs);
-                } else if ((apply_sound || IsSoftwareFadeMode(mode_idx)) && send_hw > 0) {
+                } else if ((r_mode != REACTIVE_OFF || IsSoftwareFadeMode(mode_idx)) && send_hw > 0) {
                     bool opened = (anim_active && anim_device_id == apply_device_id && g_ctrl.connected);
                     if (!opened) {
                         stop_anim(false);
@@ -777,10 +787,10 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                         LeaveCriticalSection(&g_state_cs);
                     } else {
                         bool same_anim = (anim_active && anim_device_id == apply_device_id &&
-                                          anim_is_audio == apply_sound &&
-                                          (apply_sound || anim_mode_idx == mode_idx));
+                                          anim_reactive_mode == r_mode &&
+                                          (r_mode != REACTIVE_OFF || anim_mode_idx == mode_idx));
                         anim_active = true;
-                        anim_is_audio = apply_sound;
+                        anim_reactive_mode = r_mode;
                         anim_device_id = apply_device_id;
                         anim_mode_idx = mode_idx;
                         anim_target_hw = send_hw;
@@ -788,15 +798,17 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                             anim_last_hw = -1;
                             anim_start_tick = GetTickCount64();
                         }
-                        if (!apply_sound)
+                        if (r_mode == REACTIVE_OFF)
                             AudioReactiveShutdown(&audio);
 
                         EnterCriticalSection(&g_state_cs);
                         SetProfileValueLocked(apply_device_id, send_pct, mode_idx);
                         g_selected_device_id = apply_device_id;
                         g_config_selected_device_id = apply_device_id;
-                        if (apply_sound)
-                            SetStatusLocked(MSG_SOUND_REACTIVE_ON, STATUS_SUCCESS, send_pct);
+                        if (r_mode == REACTIVE_SFX)
+                            SetStatusLocked(MSG_SFX_REACTIVE_ON, STATUS_SUCCESS, send_pct);
+                        else if (r_mode == REACTIVE_MUSIC)
+                            SetStatusLocked(MSG_MUSIC_REACTIVE_ON, STATUS_SUCCESS, send_pct);
                         else
                             SetStatusLocked(MSG_LED_SET, STATUS_SUCCESS, mode_idx, send_pct);
                         SaveConfigLocked();
@@ -1060,7 +1072,7 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     snap.selected_device_id = g_selected_device_id;
     snap.brightness = g_brightness;
     snap.mode_idx = g_mode_idx;
-    snap.sound_reactive = g_sound_reactive;
+    snap.reactive_mode = ClampReactiveMode(g_reactive_mode);
     snap.sound_sensitivity = g_sound_sensitivity;
     snap.controller_present = g_controller_present;
     snap.worker_busy = g_worker_busy;
@@ -1199,8 +1211,9 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     /* --- Brightness Card (no 0%/100% labels, green circle AFTER percentage) --- */
     ImGui::BeginChild("##bright_card", ImVec2(-1, 90.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
+        bool reactive_on = (snap.reactive_mode != REACTIVE_OFF);
         int pct_int = ClampBrightness(snap.brightness);
-        float pct_f = (snap.mode_idx == 0 && !snap.sound_reactive) ? 0.0f : ((float)pct_int / 100.0f);
+        float pct_f = (snap.mode_idx == 0 && !reactive_on) ? 0.0f : ((float)pct_int / 100.0f);
 
         float header_y = ImGui::GetCursorScreenPos().y;
         ImGui::PushFont(fontSub);
@@ -1219,7 +1232,7 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         float row_center_y = header_y + textSz.y * 0.5f;
         float pct_x = cardW - rightPad - (circle_r * 2.0f) - 10.0f * s - textSz.x;
         ImGui::SameLine(pct_x);
-        ImGui::TextColored((pct_int > 0 && (snap.mode_idx != 0 || snap.sound_reactive)) ? p.accent_glow : p.text_muted, "%s", pct_buf);
+        ImGui::TextColored((pct_int > 0 && (snap.mode_idx != 0 || reactive_on)) ? p.accent_glow : p.text_muted, "%s", pct_buf);
         ImGui::PopFont();
 
         ImVec2 previewCenter(cardPos.x + cardW - rightPad - circle_r, row_center_y);
@@ -1242,30 +1255,45 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     ImGui::EndChild();
     ImGui::Spacing();
 
-    /* --- LED Mode Card (with Sound Reactive radio toggle & Sensitivity) --- */
+    /* --- LED Mode Card (with Gunfire/SFX & Music/Bass radio toggles + Sensitivity) --- */
     ImGui::BeginChild("##mode_card", ImVec2(-1, 166.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
         float cardW = ImGui::GetWindowWidth();
         float rightPad = ImGui::GetStyle().WindowPadding.x;
+        bool reactive_on = (snap.reactive_mode != REACTIVE_OFF);
 
         ImGui::PushFont(fontSub);
         ImGui::TextColored(p.text_muted, "%s", L->section_led_mode);
         ImGui::PopFont();
 
-        /* Sound Reactive radio button aligned to the right of LED MODE heading */
-        float radio_w = ImGui::CalcTextSize(L->sound_reactive).x + 28.0f * s;
-        ImGui::SameLine(cardW - rightPad - radio_w);
+        /* Two compact radio toggles on the right: Gunfire/SFX and Music(Bass) */
+        float sfx_w = ImGui::CalcTextSize(L->reactive_sfx).x + 26.0f * s;
+        float mus_w = ImGui::CalcTextSize(L->reactive_music).x + 26.0f * s;
+        float radio_gap = 10.0f * s;
+        ImGui::SameLine(cardW - rightPad - sfx_w - radio_gap - mus_w);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, 1.0f * s));
-        if (ImGui::RadioButton(L->sound_reactive, snap.sound_reactive)) {
+
+        if (ImGui::RadioButton(L->reactive_sfx, snap.reactive_mode == REACTIVE_SFX)) {
             EnterCriticalSection(&g_state_cs);
-            g_sound_reactive = !g_sound_reactive;
+            g_reactive_mode = (g_reactive_mode == REACTIVE_SFX) ? REACTIVE_OFF : REACTIVE_SFX;
             LeaveCriticalSection(&g_state_cs);
             PostApplyCommand();
         }
-        ImGui::PopStyleVar();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", L->sound_reactive_tip);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", L->reactive_sfx_tip);
+
+        ImGui::SameLine(0, radio_gap);
+
+        if (ImGui::RadioButton(L->reactive_music, snap.reactive_mode == REACTIVE_MUSIC)) {
+            EnterCriticalSection(&g_state_cs);
+            g_reactive_mode = (g_reactive_mode == REACTIVE_MUSIC) ? REACTIVE_OFF : REACTIVE_MUSIC;
+            LeaveCriticalSection(&g_state_cs);
+            PostApplyCommand();
         }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", L->reactive_music_tip);
+
+        ImGui::PopStyleVar();
 
         ImGui::Spacing();
 
@@ -1275,12 +1303,12 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         const float btn_w = (avail_w - gap_x * (cols - 1)) / (float)cols;
         const float btn_h = 34.0f * s;
 
-        ImGui::BeginDisabled(snap.sound_reactive);
+        ImGui::BeginDisabled(reactive_on);
         for (int i = 0; i < MODE_COUNT; i++) {
             if (i % cols != 0)
                 ImGui::SameLine();
 
-            bool is_active = (!snap.sound_reactive && i == snap.mode_idx);
+            bool is_active = (!reactive_on && i == snap.mode_idx);
             if (is_active) {
                 ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
                 ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
@@ -1306,8 +1334,8 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
 
         ImGui::Spacing();
 
-        /* Sound Sensitivity Slider (active when Sound Reactive is enabled) */
-        ImGui::BeginDisabled(!snap.sound_reactive);
+        /* Sound Sensitivity Slider (active when either reactive mode is enabled) */
+        ImGui::BeginDisabled(!reactive_on);
         ImGui::TextColored(p.text_muted, "%s", L->sensitivity);
         ImGui::SameLine();
         int ui_sens = ClampBrightness(snap.sound_sensitivity);
@@ -1326,7 +1354,7 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
             LeaveCriticalSection(&g_state_cs);
         }
         ImGui::SameLine();
-        ImGui::TextColored(snap.sound_reactive ? p.text : p.text_muted, "%d%%", ui_sens);
+        ImGui::TextColored(reactive_on ? p.text : p.text_muted, "%d%%", ui_sens);
         ImGui::EndDisabled();
     }
     ImGui::EndChild();

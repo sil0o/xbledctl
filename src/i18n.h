@@ -23,7 +23,8 @@ enum StatusMsgId {
     MSG_LED_SET,
     MSG_FAILED_UPDATE,
     MSG_CTRL_SELECTED,
-    MSG_SOUND_REACTIVE_ON
+    MSG_SFX_REACTIVE_ON,
+    MSG_MUSIC_REACTIVE_ON
 };
 
 struct LangStrings {
@@ -35,8 +36,10 @@ struct LangStrings {
     const char *refresh;
     const char *section_brightness;
     const char *section_led_mode;
-    const char *sound_reactive;
-    const char *sound_reactive_tip;
+    const char *reactive_sfx;
+    const char *reactive_sfx_tip;
+    const char *reactive_music;
+    const char *reactive_music_tip;
     const char *sensitivity;
     const char *modes[8];
     const char *start_with_windows;
@@ -62,7 +65,8 @@ struct LangStrings {
     const char *msg_led_set_fmt;
     const char *msg_failed_update;
     const char *msg_ctrl_selected;
-    const char *msg_sound_reactive_fmt;
+    const char *msg_sfx_reactive_fmt;
+    const char *msg_music_reactive_fmt;
 };
 
 static const char *LANGUAGE_NAMES[LANG_COUNT] = {
@@ -81,8 +85,10 @@ static inline const LangStrings *GetLangStrings(int lang)
         "Refresh",
         "BRIGHTNESS",
         "LED MODE",
-        "Sound Reactive",
-        "Pulses the LED with game audio (e.g. gunfire), capped at your brightness",
+        "Gunfire / SFX",
+        "Instant flash on loud spikes (e.g. gunshots), capped at your brightness",
+        "Music (Bass)",
+        "Pulses to bass & kick drums, capped at your brightness",
         "Sensitivity",
         {
             "Off",
@@ -115,7 +121,8 @@ static inline const LangStrings *GetLangStrings(int lang)
         "LED set to %s (%d%%)",
         "Failed to update LED - try Refresh",
         "Controller selected",
-        "Sound Reactive active (max %d%%)"
+        "Gunfire / SFX active (max %d%%)",
+        "Music (Bass) active (max %d%%)"
     };
 
     static const LangStrings FR = {
@@ -127,8 +134,10 @@ static inline const LangStrings *GetLangStrings(int lang)
         "Actualiser",
         "LUMINOSIT\xc3\x89",
         "MODE LED",
-        "R\xc3\xa9" "actif au son",
-        "Fait pulser la LED selon le son du jeu (ex: tirs), limit\xc3\xa9" " par la luminosit\xc3\xa9",
+        "Tirs / Effets",
+        "Flash instantan\xc3\xa9" " sur les pics sonores (ex: tirs), limit\xc3\xa9" " par la luminosit\xc3\xa9",
+        "Musique (Basses)",
+        "Pulse au rythme des basses et percussions, limit\xc3\xa9" " par la luminosit\xc3\xa9",
         "Sensibilit\xc3\xa9",
         {
             "\xc3\x89" "teint",
@@ -161,7 +170,8 @@ static inline const LangStrings *GetLangStrings(int lang)
         "LED : %s (%d%%)",
         "\xc3\x89" "chec de mise \xc3\xa0" " jour - actualisez",
         "Manette s\xc3\xa9" "lectionn\xc3\xa9" "e",
-        "R\xc3\xa9" "actif au son actif (max %d%%)"
+        "Tirs / Effets actif (max %d%%)",
+        "Musique (Basses) actif (max %d%%)"
     };
 
     if (lang == LANG_FR)

@@ -9,6 +9,12 @@
 #include <cmath>
 #include <cstring>
 
+enum ReactiveMode {
+    REACTIVE_OFF   = 0,
+    REACTIVE_SFX   = 1,
+    REACTIVE_MUSIC = 2
+};
+
 struct AudioReactiveMonitor {
     IMMDeviceEnumerator *enumerator = nullptr;
     IMMDevice           *device     = nullptr;
@@ -19,8 +25,12 @@ struct AudioReactiveMonitor {
     bool                 is_float    = true;
     int                  channels    = 2;
     int                  bits        = 32;
+    int                  sample_rate = 48000;
 
     float                noise_floor = 0.01f;
+    float                bass_floor  = 0.01f;
+    float                lp_state    = 0.0f;
+    float                lp_alpha    = 0.02f;
     float                envelope    = 0.0f;
 };
 
@@ -65,6 +75,7 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
 
     m->channels = m->wfx->nChannels > 0 ? m->wfx->nChannels : 2;
     m->bits = m->wfx->wBitsPerSample;
+    m->sample_rate = m->wfx->nSamplesPerSec > 0 ? (int)m->wfx->nSamplesPerSec : 48000;
     m->is_float = false;
 
     if (m->wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) {
@@ -75,8 +86,13 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
             m->is_float = true;
     }
 
-    /* 40ms loopback buffer */
-    REFERENCE_TIME dur = 400000;
+    /* 150 Hz 1st-order low-pass coefficient for Bass/Music mode */
+    const float dt = 1.0f / (float)m->sample_rate;
+    const float rc = 1.0f / (6.2831853f * 150.0f);
+    m->lp_alpha = dt / (rc + dt);
+
+    /* 10ms loopback buffer for minimal latency */
+    REFERENCE_TIME dur = 100000;
     hr = m->client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, dur, 0, m->wfx, nullptr);
     if (FAILED(hr)) {
         AudioReactiveShutdown(m);
@@ -96,14 +112,19 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
     }
 
     m->noise_floor = 0.015f;
+    m->bass_floor = 0.012f;
+    m->lp_state = 0.0f;
     m->envelope = 0.0f;
     m->initialized = true;
     return true;
 }
 
-/* Samples current loopback audio and returns a 0.0..1.0 transient pulse level */
-static inline float AudioReactiveSample(AudioReactiveMonitor *m, int sensitivity_pct)
+/* Samples current loopback audio and returns a 0.0..1.0 pulse level */
+static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mode, int sensitivity_pct)
 {
+    if (reactive_mode == REACTIVE_OFF)
+        return 0.0f;
+
     if (!m->initialized && !AudioReactiveInit(m))
         return 0.0f;
 
@@ -111,9 +132,11 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int sensitivity
     if (sensitivity_pct > 100) sensitivity_pct = 100;
     float sens = (float)sensitivity_pct / 100.0f;
 
-    float frame_peak = 0.0f;
-    float energy_sum = 0.0f;
-    int   sample_count = 0;
+    float full_peak = 0.0f;
+    float full_sq = 0.0f;
+    float bass_peak = 0.0f;
+    float bass_sq = 0.0f;
+    int   frame_count = 0;
 
     UINT32 packet_len = 0;
     HRESULT hr = m->capture->GetNextPacketSize(&packet_len);
@@ -136,24 +159,49 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int sensitivity
 
         if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && data && num_frames > 0) {
             const int ch = m->channels;
+            const float alpha = m->lp_alpha;
             if (m->is_float && m->bits == 32) {
                 const float *f = (const float *)data;
-                UINT32 total = num_frames * (UINT32)ch;
-                for (UINT32 i = 0; i < total; i++) {
-                    float v = fabsf(f[i]);
-                    if (v > frame_peak) frame_peak = v;
-                    energy_sum += v * v;
+                for (UINT32 i = 0; i < num_frames; i++) {
+                    float mono = 0.0f;
+                    float fmax = 0.0f;
+                    for (int c = 0; c < ch; c++) {
+                        float s = f[i * (UINT32)ch + (UINT32)c];
+                        mono += s;
+                        float av = fabsf(s);
+                        if (av > fmax) fmax = av;
+                    }
+                    mono /= (float)ch;
+                    if (fmax > full_peak) full_peak = fmax;
+                    full_sq += mono * mono;
+
+                    m->lp_state += alpha * (mono - m->lp_state);
+                    float ab = fabsf(m->lp_state);
+                    if (ab > bass_peak) bass_peak = ab;
+                    bass_sq += m->lp_state * m->lp_state;
                 }
-                sample_count += (int)total;
+                frame_count += (int)num_frames;
             } else if (!m->is_float && m->bits == 16) {
                 const int16_t *s16 = (const int16_t *)data;
-                UINT32 total = num_frames * (UINT32)ch;
-                for (UINT32 i = 0; i < total; i++) {
-                    float v = fabsf((float)s16[i] / 32768.0f);
-                    if (v > frame_peak) frame_peak = v;
-                    energy_sum += v * v;
+                for (UINT32 i = 0; i < num_frames; i++) {
+                    float mono = 0.0f;
+                    float fmax = 0.0f;
+                    for (int c = 0; c < ch; c++) {
+                        float s = (float)s16[i * (UINT32)ch + (UINT32)c] / 32768.0f;
+                        mono += s;
+                        float av = fabsf(s);
+                        if (av > fmax) fmax = av;
+                    }
+                    mono /= (float)ch;
+                    if (fmax > full_peak) full_peak = fmax;
+                    full_sq += mono * mono;
+
+                    m->lp_state += alpha * (mono - m->lp_state);
+                    float ab = fabsf(m->lp_state);
+                    if (ab > bass_peak) bass_peak = ab;
+                    bass_sq += m->lp_state * m->lp_state;
                 }
-                sample_count += (int)total;
+                frame_count += (int)num_frames;
             }
         }
 
@@ -161,38 +209,71 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int sensitivity
         hr = m->capture->GetNextPacketSize(&packet_len);
     }
 
-    float rms = (sample_count > 0) ? sqrtf(energy_sum / (float)sample_count) : 0.0f;
-    float signal = 0.65f * frame_peak + 0.35f * rms;
-
-    /* Adapt noise floor slowly so steady ambience/wind stays ignored */
-    if (signal > m->noise_floor)
-        m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
-    else
-        m->noise_floor = m->noise_floor * 0.92f + signal * 0.08f;
-    if (m->noise_floor < 0.01f)
-        m->noise_floor = 0.01f;
-
-    /* Sensitivity-controlled noise gate + transient threshold */
-    float min_gate = 0.14f - sens * 0.125f;
-    float ratio_mult = 3.2f - sens * 2.0f;
-    float thresh = m->noise_floor * ratio_mult;
-    if (min_gate > thresh)
-        thresh = min_gate;
-
-    float punch = signal - thresh;
     float target = 0.0f;
-    if (punch > 0.0f) {
-        float span = 0.28f - sens * 0.20f;
-        if (span < 0.04f) span = 0.04f;
-        target = punch / span;
-        if (target > 1.0f) target = 1.0f;
-    }
 
-    /* Fast attack, snappy decay */
-    if (target > m->envelope)
-        m->envelope = m->envelope * 0.20f + target * 0.80f;
-    else
-        m->envelope = m->envelope * 0.72f + target * 0.28f;
+    if (reactive_mode == REACTIVE_MUSIC) {
+        float bass_rms = (frame_count > 0) ? sqrtf(bass_sq / (float)frame_count) : 0.0f;
+        float bass_sig = 0.55f * bass_peak + 0.45f * bass_rms;
+
+        /* Slow-moving bass floor so kick/808 hits pop cleanly even in loud rap tracks */
+        if (bass_sig > m->bass_floor)
+            m->bass_floor = m->bass_floor * 0.992f + bass_sig * 0.008f;
+        else
+            m->bass_floor = m->bass_floor * 0.950f + bass_sig * 0.050f;
+        if (m->bass_floor < 0.006f)
+            m->bass_floor = 0.006f;
+
+        float min_gate = 0.045f - sens * 0.038f;
+        float ratio_mult = 1.65f - sens * 0.70f;
+        float thresh = m->bass_floor * ratio_mult;
+        if (min_gate > thresh)
+            thresh = min_gate;
+
+        float beat = bass_sig - thresh;
+        if (beat > 0.0f) {
+            float span = 0.16f - sens * 0.11f;
+            if (span < 0.03f) span = 0.03f;
+            target = beat / span;
+            if (target > 1.0f) target = 1.0f;
+        }
+
+        /* Instant attack on kick/bass hit, smooth beat decay */
+        if (target > m->envelope)
+            m->envelope = target;
+        else
+            m->envelope *= 0.86f;
+    } else {
+        /* REACTIVE_SFX: Gunfire / loud transient spikes */
+        float full_rms = (frame_count > 0) ? sqrtf(full_sq / (float)frame_count) : 0.0f;
+        float signal = 0.65f * full_peak + 0.35f * full_rms;
+
+        if (signal > m->noise_floor)
+            m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
+        else
+            m->noise_floor = m->noise_floor * 0.92f + signal * 0.08f;
+        if (m->noise_floor < 0.01f)
+            m->noise_floor = 0.01f;
+
+        float min_gate = 0.14f - sens * 0.125f;
+        float ratio_mult = 3.2f - sens * 2.0f;
+        float thresh = m->noise_floor * ratio_mult;
+        if (min_gate > thresh)
+            thresh = min_gate;
+
+        float punch = signal - thresh;
+        if (punch > 0.0f) {
+            float span = 0.28f - sens * 0.20f;
+            if (span < 0.04f) span = 0.04f;
+            target = punch / span;
+            if (target > 1.0f) target = 1.0f;
+        }
+
+        /* Instant attack (zero fade-in), snappy flash decay */
+        if (target > m->envelope)
+            m->envelope = target;
+        else
+            m->envelope *= 0.82f;
+    }
 
     if (m->envelope < 0.02f)
         m->envelope = 0.0f;
