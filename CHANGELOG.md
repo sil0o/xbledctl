@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `e6593e0` — Sound Reactive Mode, French Translation, Smooth Fades & Layout Refinements
+
+- **Commit:** `e6593e0`
+- **Modified Files:**
+  - `CMakeLists.txt`, `src/i18n.h`, `src/audio_reactive.h`, `src/main.cpp`
+- **Behavior:**
+  - Added a **Sound Reactive** radio toggle in the LED Mode card that listens to Windows audio output and pulses the controller LED on sudden loud sounds (like gunfire), capped at the user's brightness slider limit and disabling the other mode buttons while active.
+  - Upgraded **Fade Slow**, **Fade Fast**, and **Fade In** to ~60 updates per second with a perceptual brightness curve for smooth, non-choppy transitions.
+  - Removed the `0%` and `100%` labels under the brightness slider and moved the glowing green circle after the percentage readout.
+  - Moved **Refresh** into the **Controller** card on the right side.
+  - Added a translatable UI framework with full **English** and **French** translations (including status messages, modes, checkboxes, tooltips, and tray menu) and placed a caption-free language dropdown in the top-right.
+
+---
+
 ## `8259165` — Smooth Slider, Software Fade Modes & Cleaner Header
 
 - **Commit:** `8259165`
