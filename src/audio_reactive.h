@@ -32,6 +32,7 @@ struct AudioReactiveMonitor {
     float                lp_state    = 0.0f;
     float                lp_alpha    = 0.02f;
     float                envelope    = 0.0f;
+    ULONGLONG            last_trigger_tick = 0;
 };
 
 static inline void AudioReactiveShutdown(AudioReactiveMonitor *m)
@@ -115,12 +116,13 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
     m->bass_floor = 0.012f;
     m->lp_state = 0.0f;
     m->envelope = 0.0f;
+    m->last_trigger_tick = 0;
     m->initialized = true;
     return true;
 }
 
 /* Samples current loopback audio and returns a 0.0..1.0 pulse level */
-static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mode, int sensitivity_pct)
+static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mode, int sensitivity_pct, bool trigger_held = false)
 {
     if (reactive_mode == REACTIVE_OFF)
         return 0.0f;
@@ -247,14 +249,19 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
         float full_rms = (frame_count > 0) ? sqrtf(full_sq / (float)frame_count) : 0.0f;
         float signal = 0.65f * full_peak + 0.35f * full_rms;
 
-        float min_gate = 0.14f - sens * 0.125f;
-        float ratio_mult = 3.2f - sens * 2.0f;
+        float min_gate = 0.16f - sens * 0.11f;
+        float ratio_mult = 2.8f - sens * 1.3f;
         float thresh = m->noise_floor * ratio_mult;
         if (min_gate > thresh)
             thresh = min_gate;
 
-        /* Only adapt noise floor when below trigger threshold so rapid shots don't raise it */
-        if (signal <= thresh) {
+        ULONGLONG now = GetTickCount64();
+        if (trigger_held)
+            m->last_trigger_tick = now;
+        bool in_cooldown = (m->last_trigger_tick != 0) && ((now - m->last_trigger_tick) < 550);
+
+        /* Lock noise floor while trigger is held + 550ms cooldown so shot echoes never pollute it */
+        if (!trigger_held && !in_cooldown && signal <= thresh) {
             if (signal > m->noise_floor)
                 m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
             else
@@ -265,8 +272,8 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
 
         float punch = signal - thresh;
         if (punch > 0.0f) {
-            float span = 0.28f - sens * 0.20f;
-            if (span < 0.04f) span = 0.04f;
+            float span = 0.24f - sens * 0.14f;
+            if (span < 0.05f) span = 0.05f;
             target = punch / span;
             if (target > 1.0f) target = 1.0f;
         }

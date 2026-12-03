@@ -84,7 +84,8 @@ static int               g_brightness = 43; /* 0..100 percentage */
 static int               g_mode_idx = 1;
 static int               g_reactive_mode = REACTIVE_OFF;
 static int               g_trigger_input = TRIG_RT;
-static int               g_sound_sensitivity = 50; /* 0..100 */
+static int               g_sfx_sensitivity = 50;   /* 0..100 */
+static int               g_music_sensitivity = 50; /* 0..100 */
 static StatusMsgId       g_status_id = MSG_PLUG_USB;
 static int               g_status_arg1 = 0;
 static int               g_status_arg2 = 0;
@@ -132,7 +133,8 @@ struct UiSnapshot {
     int         mode_idx;
     int         reactive_mode;
     int         trigger_input;
-    int         sound_sensitivity;
+    int         sfx_sensitivity;
+    int         music_sensitivity;
     bool        controller_present;
     bool        worker_busy;
     StatusMsgId status_id;
@@ -263,7 +265,8 @@ static void SaveConfigLocked()
     fprintf(f, "mode=%d\n", ClampModeIdx(g_mode_idx));
     fprintf(f, "reactive_mode=%d\n", ClampReactiveMode(g_reactive_mode));
     fprintf(f, "trigger_input=%d\n", ClampTriggerInput(g_trigger_input));
-    fprintf(f, "sound_sensitivity=%d\n", ClampBrightness(g_sound_sensitivity));
+    fprintf(f, "sfx_sensitivity=%d\n", ClampBrightness(g_sfx_sensitivity));
+    fprintf(f, "music_sensitivity=%d\n", ClampBrightness(g_music_sensitivity));
     fprintf(f, "start_with_windows=%d\n", g_start_with_windows ? 1 : 0);
     fprintf(f, "minimize_to_tray=%d\n", g_minimize_to_tray ? 1 : 0);
     fprintf(f, "theme=%d\n", ClampThemeMode(g_theme_mode));
@@ -286,7 +289,8 @@ static void LoadConfigLocked()
     g_mode_idx = 1;
     g_reactive_mode = REACTIVE_OFF;
     g_trigger_input = TRIG_RT;
-    g_sound_sensitivity = 50;
+    g_sfx_sensitivity = 50;
+    g_music_sensitivity = 50;
     g_start_with_windows = true;
     g_minimize_to_tray = true;
     g_theme_mode = THEME_SYSTEM;
@@ -316,8 +320,14 @@ static void LoadConfigLocked()
             g_trigger_input = ClampTriggerInput(val);
         else if (sscanf_s(line, "sound_reactive=%d", &val) == 1)
             g_reactive_mode = (val != 0) ? REACTIVE_SFX : REACTIVE_OFF;
-        else if (sscanf_s(line, "sound_sensitivity=%d", &val) == 1)
-            g_sound_sensitivity = ClampBrightness(val);
+        else if (sscanf_s(line, "sfx_sensitivity=%d", &val) == 1)
+            g_sfx_sensitivity = ClampBrightness(val);
+        else if (sscanf_s(line, "music_sensitivity=%d", &val) == 1)
+            g_music_sensitivity = ClampBrightness(val);
+        else if (sscanf_s(line, "sound_sensitivity=%d", &val) == 1) {
+            g_sfx_sensitivity = ClampBrightness(val);
+            g_music_sensitivity = ClampBrightness(val);
+        }
         else if (sscanf_s(line, "start_with_windows=%d", &val) == 1)
             g_start_with_windows = (val != 0);
         else if (sscanf_s(line, "minimize_to_tray=%d", &val) == 1)
@@ -566,14 +576,14 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
 
             if (anim_reactive_mode == REACTIVE_SFX) {
                 EnterCriticalSection(&g_state_cs);
-                int sens = g_sound_sensitivity;
+                int sens = g_sfx_sensitivity;
                 int trig_in = ClampTriggerInput(g_trigger_input);
                 int slot = g_selected_device_idx;
                 LeaveCriticalSection(&g_state_cs);
 
-                /* Always sample audio so noise floor adapts continuously; gate flash by trigger press */
-                float audio_pulse = AudioReactiveSample(&audio, REACTIVE_SFX, sens);
+                /* Always sample audio so noise floor adapts continuously when idle; lock floor while trigger held */
                 bool pressed = IsTriggerActive(&trig, slot, trig_in, sens);
+                float audio_pulse = AudioReactiveSample(&audio, REACTIVE_SFX, sens, pressed);
                 if (pressed && audio_pulse > anim_sfx_env)
                     anim_sfx_env = audio_pulse;
                 else
@@ -586,10 +596,10 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                     step_hw = anim_target_hw;
             } else if (anim_reactive_mode == REACTIVE_MUSIC) {
                 EnterCriticalSection(&g_state_cs);
-                int sens = g_sound_sensitivity;
+                int sens = g_music_sensitivity;
                 LeaveCriticalSection(&g_state_cs);
 
-                float pulse = AudioReactiveSample(&audio, REACTIVE_MUSIC, sens);
+                float pulse = AudioReactiveSample(&audio, REACTIVE_MUSIC, sens, false);
                 float curved = powf(pulse, 1.2f);
                 step_hw = (int)lroundf((float)anim_target_hw * curved);
                 if (step_hw > anim_target_hw)
@@ -1111,7 +1121,8 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     snap.mode_idx = g_mode_idx;
     snap.reactive_mode = ClampReactiveMode(g_reactive_mode);
     snap.trigger_input = ClampTriggerInput(g_trigger_input);
-    snap.sound_sensitivity = g_sound_sensitivity;
+    snap.sfx_sensitivity = g_sfx_sensitivity;
+    snap.music_sensitivity = g_music_sensitivity;
     snap.controller_present = g_controller_present;
     snap.worker_busy = g_worker_busy;
     snap.status_id = g_status_id;
@@ -1391,13 +1402,17 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
 
         ImGui::TextColored(p.text_muted, "%s", L->sensitivity);
         ImGui::SameLine();
-        int ui_sens = ClampBrightness(snap.sound_sensitivity);
+        bool is_music = (snap.reactive_mode == REACTIVE_MUSIC);
+        int ui_sens = ClampBrightness(is_music ? snap.music_sensitivity : snap.sfx_sensitivity);
         float sens_pct_w = ImGui::CalcTextSize("100%").x + 6.0f * s;
         float slider_w = ImGui::GetContentRegionAvail().x - sens_pct_w - 6.0f * s;
         ImGui::SetNextItemWidth(slider_w);
         if (ImGui::SliderInt("##sound_sensitivity", &ui_sens, 0, 100, "")) {
             EnterCriticalSection(&g_state_cs);
-            g_sound_sensitivity = ClampBrightness(ui_sens);
+            if (is_music)
+                g_music_sensitivity = ClampBrightness(ui_sens);
+            else
+                g_sfx_sensitivity = ClampBrightness(ui_sens);
             LeaveCriticalSection(&g_state_cs);
             g_redraw_frames = 3;
         }
