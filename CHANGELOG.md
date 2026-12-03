@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `4e73dd4` — Trigger + Audio Gating (Ignores Reloads & Empty Mag)
+
+- **Commit:** `4e73dd4`
+- **Modified Files:**
+  - `src/trigger_reactive.h`, `src/i18n.h`, `src/main.cpp`
+- **Behavior:**
+  - Updated **Trigger / Button** mode to require **both** your chosen trigger/button to be pressed **and** a loud sound spike at the same time, preventing flashes when pressing **RT** during reloads or on an empty magazine while still ignoring wind and footsteps.
+
+---
+
 ## `0d59325` — Configurable Trigger / Button Reactive Mode
 
 - **Commit:** `0d59325`
