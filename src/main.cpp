@@ -590,22 +590,19 @@ static void ApplyCurrentTheme(HWND hwnd)
     g_redraw_frames = 3;
 }
 
-static void LoadFontsForDpi(ImGuiIO &io, float scale, ImFont **outDefault, ImFont **outTitle, ImFont **outSub, ImFont **outBig)
+static void LoadFontsForDpi(ImGuiIO &io, float scale, ImFont **outDefault, ImFont **outSub, ImFont **outBig)
 {
     io.Fonts->Clear();
 
-    ImFont *def   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf",  16.0f * scale);
-    ImFont *title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 22.0f * scale);
-    ImFont *sub   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 12.0f * scale);
-    ImFont *big   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 24.0f * scale);
+    ImFont *def = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf",  16.0f * scale);
+    ImFont *sub = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 14.5f * scale);
+    ImFont *big = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 22.0f * scale);
 
-    if (!def)   def   = io.Fonts->AddFontDefault();
-    if (!title) title = def;
-    if (!sub)   sub   = def;
-    if (!big)   big   = title;
+    if (!def) def = io.Fonts->AddFontDefault();
+    if (!sub) sub = def;
+    if (!big) big = def;
 
     *outDefault = def;
-    *outTitle   = title;
     *outSub     = sub;
     *outBig     = big;
 }
@@ -756,7 +753,7 @@ static void DrawXboxLedPreview(ImVec2 center, float radius, float intensity, con
     dl->AddCircle(center, radius, ImGui::ColorConvertFloat4ToU32(p.border), 24, 1.5f);
 }
 
-static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
+static void RenderGui(ImFont *fontSub, ImFont *fontBig)
 {
     UiSnapshot snap = {};
     EnterCriticalSection(&g_state_cs);
@@ -778,6 +775,7 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
 
     const ThemePalette &p = g_palette;
     const float s = g_dpi_scale;
+    const ImGuiWindowFlags no_scroll_flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
     ImGuiIO &io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -785,26 +783,24 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
     ImGui::Begin("##main", nullptr,
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
+        ImGuiWindowFlags_NoBringToFrontOnFocus | no_scroll_flags);
 
-    /* --- Header: Title + Connection Pill + Theme Switcher --- */
+    /* --- Top Bar: Connection Status + Message (left) & Theme Switcher (right) --- */
     ImGui::BeginGroup();
     {
-        ImGui::PushFont(fontTitle);
-        ImGui::TextUnformatted("Xbox LED Control");
-        ImGui::PopFont();
-
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImVec2 dotPos = ImGui::GetCursorScreenPos();
-        dotPos.x += 5.0f * s;
-        dotPos.y += 9.0f * s;
+        dotPos.x += 6.0f * s;
+        dotPos.y += 8.0f * s;
         ImVec4 dotCol = snap.controller_present ? p.success : p.error;
-        dl->AddCircleFilled(dotPos, 4.5f * s, ImGui::ColorConvertFloat4ToU32(dotCol), 16);
+        dl->AddCircleFilled(dotPos, 5.0f * s, ImGui::ColorConvertFloat4ToU32(dotCol), 16);
 
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15.0f * s);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 17.0f * s);
         ImGui::PushFont(fontSub);
         ImGui::TextColored(dotCol, snap.controller_present ? "CONNECTED" : "DISCONNECTED");
         ImGui::PopFont();
+
+        ImGui::TextColored(StatusKindColor(snap.status_kind, p), "%s", snap.status);
     }
     ImGui::EndGroup();
 
@@ -816,7 +812,7 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
         float total_w = btn_w * 3 + gap * 2 + 8.0f * s;
 
         ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - total_w);
-        ImGui::BeginChild("##theme_pill", ImVec2(total_w, 32.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+        ImGui::BeginChild("##theme_pill", ImVec2(total_w, 32.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
         ImGui::SetCursorPos(ImVec2(4.0f * s, 3.0f * s));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, 3.0f * s));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
@@ -853,7 +849,7 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
     ImGui::Spacing();
 
     /* --- Controller Card --- */
-    ImGui::BeginChild("##ctrl_card", ImVec2(-1, 68.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("##ctrl_card", ImVec2(-1, 72.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
         ImGui::PushFont(fontSub);
         ImGui::TextColored(p.text_muted, "CONTROLLER");
@@ -894,14 +890,14 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
                 ImGui::EndDisabled();
             }
         } else {
-            ImGui::TextColored(p.text_muted, "No controller detected - plug in via USB cable");
+            ImGui::TextColored(p.text_muted, "No controller detected");
         }
     }
     ImGui::EndChild();
     ImGui::Spacing();
 
     /* --- Brightness Card --- */
-    ImGui::BeginChild("##bright_card", ImVec2(-1, 118.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("##bright_card", ImVec2(-1, 114.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
         float pct_f = (snap.mode_idx == 0) ? 0.0f : ((float)snap.brightness / (float)LED_BRIGHTNESS_MAX);
         int pct_int = (int)lroundf(((float)snap.brightness * 100.0f) / (float)LED_BRIGHTNESS_MAX);
@@ -923,8 +919,8 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
         ImGui::TextColored(snap.brightness > 0 && snap.mode_idx != 0 ? p.accent_glow : p.text_muted, "%s", pct_buf);
         ImGui::PopFont();
 
-        ImVec2 previewCenter(cardPos.x + cardW - rightPad - textSz.x - 20.0f * s, cardPos.y + 24.0f * s);
-        DrawXboxLedPreview(previewCenter, 9.0f * s, pct_f, p);
+        ImVec2 previewCenter(cardPos.x + cardW - rightPad - textSz.x - 18.0f * s, cardPos.y + 24.0f * s);
+        DrawXboxLedPreview(previewCenter, 8.5f * s, pct_f, p);
 
         ImGui::Spacing();
 
@@ -940,17 +936,16 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
             PostApplyCommand();
         }
 
-        ImGui::PushFont(fontSub);
         ImGui::TextColored(p.text_muted, "0%%");
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 32.0f * s);
+        float max_w = ImGui::CalcTextSize("100%").x;
+        ImGui::SameLine(cardW - rightPad - max_w);
         ImGui::TextColored(p.text_muted, "100%%");
-        ImGui::PopFont();
     }
     ImGui::EndChild();
     ImGui::Spacing();
 
     /* --- LED Mode Card (2x4 Responsive Grid) --- */
-    ImGui::BeginChild("##mode_card", ImVec2(-1, 128.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    ImGui::BeginChild("##mode_card", ImVec2(-1, 130.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
         ImGui::PushFont(fontSub);
         ImGui::TextColored(p.text_muted, "LED MODE");
@@ -993,7 +988,7 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
     ImGui::EndChild();
     ImGui::Spacing();
 
-    /* --- Action Buttons + Status --- */
+    /* --- Action Buttons --- */
     {
         ImGui::BeginDisabled(snap.worker_busy);
 
@@ -1014,22 +1009,11 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
     }
 
     ImGui::Spacing();
-    {
-        ImDrawList *dl = ImGui::GetWindowDrawList();
-        ImVec2 dotPos = ImGui::GetCursorScreenPos();
-        dotPos.x += 5.0f * s;
-        dotPos.y += 9.0f * s;
-        ImVec4 sCol = StatusKindColor(snap.status_kind, p);
-        dl->AddCircleFilled(dotPos, 4.0f * s, ImGui::ColorConvertFloat4ToU32(sCol), 12);
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f * s);
-        ImGui::TextColored(sCol, "%s", snap.status);
-    }
-
-    ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
     /* --- Preferences Footer --- */
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * s, 2.0f * s));
     bool start_win = snap.start_with_windows;
     if (ImGui::Checkbox("Start with Windows", &start_win)) {
         SetAutoStart(start_win);
@@ -1047,6 +1031,7 @@ static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
         SaveConfigLocked();
         LeaveCriticalSection(&g_state_cs);
     }
+    ImGui::PopStyleVar();
 
     ImGui::End();
 }
@@ -1141,7 +1126,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
 
     /* Create window at logical size, then scale to monitor DPI */
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, 560, 560 };
+    RECT wr = { 0, 0, 540, 525 };
     AdjustWindowRect(&wr, style, FALSE);
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Xbox LED Control",
@@ -1152,7 +1137,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     UINT dpi = GetDpiForWindow(g_hwnd);
     g_dpi_scale = (dpi > 0) ? ((float)dpi / 96.0f) : 1.0f;
     if (fabsf(g_dpi_scale - 1.0f) > 0.01f) {
-        RECT scaled_wr = { 0, 0, (LONG)lroundf(560.0f * g_dpi_scale), (LONG)lroundf(560.0f * g_dpi_scale) };
+        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(525.0f * g_dpi_scale) };
         AdjustWindowRectExForDpi(&scaled_wr, style, FALSE, 0, dpi);
         SetWindowPos(g_hwnd, nullptr, 0, 0,
             scaled_wr.right - scaled_wr.left, scaled_wr.bottom - scaled_wr.top,
@@ -1184,8 +1169,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
 
-    ImFont *fontDefault = nullptr, *fontTitle = nullptr, *fontSub = nullptr, *fontBig = nullptr;
-    LoadFontsForDpi(io, g_dpi_scale, &fontDefault, &fontTitle, &fontSub, &fontBig);
+    ImFont *fontDefault = nullptr, *fontSub = nullptr, *fontBig = nullptr;
+    LoadFontsForDpi(io, g_dpi_scale, &fontDefault, &fontSub, &fontBig);
 
     if (start_minimized) {
         MinimizeToTray(g_hwnd);
@@ -1254,7 +1239,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
         ImGui::NewFrame();
 
         ImGui::PushFont(fontDefault);
-        RenderGui(fontTitle, fontSub, fontBig);
+        RenderGui(fontSub, fontBig);
         ImGui::PopFont();
 
         ImGui::Render();
