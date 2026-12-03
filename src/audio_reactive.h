@@ -247,18 +247,21 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
         float full_rms = (frame_count > 0) ? sqrtf(full_sq / (float)frame_count) : 0.0f;
         float signal = 0.65f * full_peak + 0.35f * full_rms;
 
-        if (signal > m->noise_floor)
-            m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
-        else
-            m->noise_floor = m->noise_floor * 0.92f + signal * 0.08f;
-        if (m->noise_floor < 0.01f)
-            m->noise_floor = 0.01f;
-
         float min_gate = 0.14f - sens * 0.125f;
         float ratio_mult = 3.2f - sens * 2.0f;
         float thresh = m->noise_floor * ratio_mult;
         if (min_gate > thresh)
             thresh = min_gate;
+
+        /* Only adapt noise floor when below trigger threshold so rapid shots don't raise it */
+        if (signal <= thresh) {
+            if (signal > m->noise_floor)
+                m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
+            else
+                m->noise_floor = m->noise_floor * 0.92f + signal * 0.08f;
+            if (m->noise_floor < 0.01f)
+                m->noise_floor = 0.01f;
+        }
 
         float punch = signal - thresh;
         if (punch > 0.0f) {
@@ -268,11 +271,11 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
             if (target > 1.0f) target = 1.0f;
         }
 
-        /* Instant attack (zero fade-in), snappy flash decay */
+        /* Instant attack (zero fade-in), crisp decay so rapid shots stay distinct */
         if (target > m->envelope)
             m->envelope = target;
         else
-            m->envelope *= 0.82f;
+            m->envelope *= 0.76f;
     }
 
     if (m->envelope < 0.02f)
