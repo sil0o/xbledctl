@@ -753,6 +753,35 @@ static void DrawXboxLedPreview(ImVec2 center, float radius, float intensity, con
     dl->AddCircle(center, radius, ImGui::ColorConvertFloat4ToU32(p.border), 24, 1.5f);
 }
 
+static void DrawThemeIcon(ImVec2 center, float radius, int theme_mode, ImU32 col)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (theme_mode == THEME_LIGHT) {
+        /* Sun: small center circle + 8 rays */
+        dl->AddCircleFilled(center, radius * 0.48f, col, 16);
+        for (int i = 0; i < 8; i++) {
+            float a = (float)i * (3.14159265f * 0.25f);
+            float cs = cosf(a), sn = sinf(a);
+            dl->AddLine(
+                ImVec2(center.x + cs * radius * 0.68f, center.y + sn * radius * 0.68f),
+                ImVec2(center.x + cs * radius * 0.98f, center.y + sn * radius * 0.98f),
+                col, 1.5f);
+        }
+    } else if (theme_mode == THEME_DARK) {
+        /* Crescent moon */
+        dl->AddCircle(center, radius * 0.72f, col, 20, 1.6f);
+        dl->PathClear();
+        dl->PathArcTo(center, radius * 0.48f, -0.7f, 2.5f, 12);
+        dl->PathStroke(col, 0, 1.6f);
+    } else {
+        /* Auto: half-filled contrast circle */
+        dl->AddCircle(center, radius * 0.78f, col, 20, 1.5f);
+        dl->PathClear();
+        dl->PathArcTo(center, radius * 0.72f, -1.570796f, 1.570796f, 12);
+        dl->PathFillConvex(col);
+    }
+}
+
 static void RenderGui(ImFont *fontSub, ImFont *fontBig)
 {
     UiSnapshot snap = {};
@@ -785,7 +814,14 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
         ImGuiWindowFlags_NoBringToFrontOnFocus | no_scroll_flags);
 
-    /* --- Top Bar: Connection Status + Message (left) & Theme Switcher (right) --- */
+    /* --- Top Bar: Connection Status + Message (left) & Apply/Refresh (right) --- */
+    const float apply_w = 90.0f * s;
+    const float refresh_w = 84.0f * s;
+    const float btn_gap = 8.0f * s;
+    const float right_group_w = apply_w + refresh_w + btn_gap;
+    const float pad_x = ImGui::GetStyle().WindowPadding.x;
+    const float top_btn_h = 34.0f * s;
+
     ImGui::BeginGroup();
     {
         ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -800,50 +836,33 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         ImGui::TextColored(dotCol, snap.controller_present ? "CONNECTED" : "DISCONNECTED");
         ImGui::PopFont();
 
+        ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - pad_x - right_group_w - 12.0f * s);
         ImGui::TextColored(StatusKindColor(snap.status_kind, p), "%s", snap.status);
+        ImGui::PopTextWrapPos();
     }
     ImGui::EndGroup();
 
-    /* Right-aligned compact Theme Switcher */
+    /* Right-aligned Apply + Refresh buttons */
     {
-        const char *theme_labels[3] = { "Auto", "Dark", "Light" };
-        float btn_w = 46.0f * s;
-        float gap = 4.0f * s;
-        float total_w = btn_w * 3 + gap * 2 + 8.0f * s;
+        ImGui::SameLine(ImGui::GetWindowWidth() - pad_x - right_group_w);
+        ImGui::BeginGroup();
+        ImGui::BeginDisabled(snap.worker_busy);
 
-        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - total_w);
-        ImGui::BeginChild("##theme_pill", ImVec2(total_w, 32.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
-        ImGui::SetCursorPos(ImVec2(4.0f * s, 3.0f * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, 3.0f * s));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+        ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
+        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
+        if (ImGui::Button(snap.worker_busy ? "..." : "Apply", ImVec2(apply_w, top_btn_h)))
+            PostApplyCommand();
+        ImGui::PopStyleColor(4);
 
-        for (int i = 0; i < 3; i++) {
-            if (i > 0) ImGui::SameLine(0, gap);
-            bool active = (snap.theme_mode == i);
-            if (active) {
-                ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
-                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
-            } else {
-                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0, 0, 0, 0));
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.surface_hover);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.surface_active);
-                ImGui::PushStyleColor(ImGuiCol_Text,          p.text_muted);
-            }
+        ImGui::SameLine(0, btn_gap);
 
-            if (ImGui::Button(theme_labels[i], ImVec2(btn_w, 24.0f * s))) {
-                EnterCriticalSection(&g_state_cs);
-                g_theme_mode = i;
-                SaveConfigLocked();
-                LeaveCriticalSection(&g_state_cs);
-                ApplyCurrentTheme(g_hwnd);
-            }
-            ImGui::PopStyleColor(4);
-        }
+        if (ImGui::Button("Refresh", ImVec2(refresh_w, top_btn_h)))
+            PostRefreshCommand(false);
 
-        ImGui::PopStyleVar(2);
-        ImGui::EndChild();
+        ImGui::EndDisabled();
+        ImGui::EndGroup();
     }
 
     ImGui::Spacing();
@@ -988,32 +1007,15 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     ImGui::EndChild();
     ImGui::Spacing();
 
-    /* --- Action Buttons --- */
-    {
-        ImGui::BeginDisabled(snap.worker_busy);
-
-        ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
-        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
-        if (ImGui::Button(snap.worker_busy ? "Applying..." : "Apply", ImVec2(120.0f * s, 38.0f * s)))
-            PostApplyCommand();
-        ImGui::PopStyleColor(4);
-
-        ImGui::SameLine();
-
-        if (ImGui::Button("Refresh", ImVec2(100.0f * s, 38.0f * s)))
-            PostRefreshCommand(false);
-
-        ImGui::EndDisabled();
-    }
-
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
-    /* --- Preferences Footer --- */
+    /* --- Preferences & Theme Cycle Footer --- */
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f * s, 2.0f * s));
+    float footer_y = ImGui::GetCursorPosY();
+    ImGui::SetCursorPosY(footer_y + 3.0f * s);
+
     bool start_win = snap.start_with_windows;
     if (ImGui::Checkbox("Start with Windows", &start_win)) {
         SetAutoStart(start_win);
@@ -1023,7 +1025,7 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         LeaveCriticalSection(&g_state_cs);
     }
 
-    ImGui::SameLine(0, 24.0f * s);
+    ImGui::SameLine(0, 20.0f * s);
     bool min_tray = snap.minimize_to_tray;
     if (ImGui::Checkbox("Minimize to tray", &min_tray)) {
         EnterCriticalSection(&g_state_cs);
@@ -1032,6 +1034,38 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
         LeaveCriticalSection(&g_state_cs);
     }
     ImGui::PopStyleVar();
+
+    /* Single cycling theme button with vector icon on bottom-right */
+    {
+        const char *theme_names[3] = { "Auto", "Dark", "Light" };
+        const char *label = theme_names[ClampThemeMode(snap.theme_mode)];
+        const float theme_btn_w = 82.0f * s;
+        const float theme_btn_h = 28.0f * s;
+
+        ImGui::SameLine(ImGui::GetWindowWidth() - pad_x - theme_btn_w);
+        ImGui::SetCursorPosY(footer_y);
+
+        ImVec2 btnPos = ImGui::GetCursorScreenPos();
+        if (ImGui::Button("##theme_cycle", ImVec2(theme_btn_w, theme_btn_h))) {
+            int next_mode = (snap.theme_mode + 1) % 3;
+            EnterCriticalSection(&g_state_cs);
+            g_theme_mode = next_mode;
+            SaveConfigLocked();
+            LeaveCriticalSection(&g_state_cs);
+            ApplyCurrentTheme(g_hwnd);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Theme: %s (click to switch)", label);
+        }
+
+        ImU32 iconCol = ImGui::ColorConvertFloat4ToU32(p.text);
+        ImVec2 iconCenter(btnPos.x + 17.0f * s, btnPos.y + theme_btn_h * 0.5f);
+        DrawThemeIcon(iconCenter, 6.5f * s, ClampThemeMode(snap.theme_mode), iconCol);
+
+        ImVec2 textSz = ImGui::CalcTextSize(label);
+        ImVec2 textPos(btnPos.x + 31.0f * s, btnPos.y + (theme_btn_h - textSz.y) * 0.5f);
+        ImGui::GetWindowDrawList()->AddText(textPos, iconCol, label);
+    }
 
     ImGui::End();
 }
@@ -1126,7 +1160,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
 
     /* Create window at logical size, then scale to monitor DPI */
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, 540, 525 };
+    RECT wr = { 0, 0, 540, 480 };
     AdjustWindowRect(&wr, style, FALSE);
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Xbox LED Control",
@@ -1137,7 +1171,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     UINT dpi = GetDpiForWindow(g_hwnd);
     g_dpi_scale = (dpi > 0) ? ((float)dpi / 96.0f) : 1.0f;
     if (fabsf(g_dpi_scale - 1.0f) > 0.01f) {
-        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(525.0f * g_dpi_scale) };
+        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(480.0f * g_dpi_scale) };
         AdjustWindowRectExForDpi(&scaled_wr, style, FALSE, 0, dpi);
         SetWindowPos(g_hwnd, nullptr, 0, 0,
             scaled_wr.right - scaled_wr.left, scaled_wr.bottom - scaled_wr.top,
