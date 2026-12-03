@@ -9,6 +9,7 @@
 #include <dbt.h>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 #pragma comment(lib, "shlwapi.lib")
 
@@ -16,10 +17,16 @@ extern "C" {
 #include "xbox_led.h"
 }
 
-static ID3D11Device           *g_pd3dDevice          = nullptr;
-static ID3D11DeviceContext    *g_pd3dDeviceContext    = nullptr;
-static IDXGISwapChain         *g_pSwapChain          = nullptr;
-static bool                    g_SwapChainOccluded   = false;
+#define IDI_APP_ICON      101
+#define WM_TRAYICON       (WM_USER + 1)
+#define WM_WORKER_UPDATE  (WM_USER + 2)
+#define ID_TRAY_SHOW      1001
+#define ID_TRAY_QUIT      1002
+
+static ID3D11Device           *g_pd3dDevice           = nullptr;
+static ID3D11DeviceContext    *g_pd3dDeviceContext     = nullptr;
+static IDXGISwapChain         *g_pSwapChain           = nullptr;
+static bool                    g_SwapChainOccluded    = false;
 static UINT                    g_ResizeWidth = 0, g_ResizeHeight = 0;
 static ID3D11RenderTargetView *g_mainRenderTargetView = nullptr;
 
@@ -39,233 +46,12 @@ struct ControllerProfile {
     int mode_idx;
 };
 
-static ControllerProfile g_profiles[MAX_PROFILES] = {};
-static int g_profile_count = 0;
-static uint64_t g_config_selected_device_id = 0;
-static int g_default_brightness = LED_BRIGHTNESS_DEFAULT;
-static int g_default_mode_idx = 1;
-
-static int ClampBrightness(int value)
-{
-    if (value < LED_BRIGHTNESS_MIN) return LED_BRIGHTNESS_MIN;
-    if (value > LED_BRIGHTNESS_MAX) return LED_BRIGHTNESS_MAX;
-    return value;
-}
-
-static int ClampModeIdx(int value)
-{
-    if (value < 0 || value > 7) return 1;
-    return value;
-}
-
-static int FindProfileIndex(uint64_t device_id)
-{
-    for (int i = 0; i < g_profile_count; i++) {
-        if (g_profiles[i].device_id == device_id)
-            return i;
-    }
-    return -1;
-}
-
-static void SetProfileValue(uint64_t device_id, int brightness, int mode_idx)
-{
-    if (device_id == 0)
-        return;
-
-    int idx = FindProfileIndex(device_id);
-    if (idx < 0) {
-        if (g_profile_count < MAX_PROFILES) {
-            idx = g_profile_count++;
-        } else {
-            idx = MAX_PROFILES - 1;
-        }
-        g_profiles[idx].device_id = device_id;
-    }
-
-    g_profiles[idx].brightness = ClampBrightness(brightness);
-    g_profiles[idx].mode_idx = ClampModeIdx(mode_idx);
-}
-
-static bool GetProfileValue(uint64_t device_id, int *brightness, int *mode_idx)
-{
-    int idx = FindProfileIndex(device_id);
-    if (idx < 0)
-        return false;
-
-    if (brightness)
-        *brightness = g_profiles[idx].brightness;
-    if (mode_idx)
-        *mode_idx = g_profiles[idx].mode_idx;
-    return true;
-}
-
-static void InitConfigPath()
-{
-    GetModuleFileNameA(nullptr, g_config_path, MAX_PATH);
-    PathRemoveFileSpecA(g_config_path);
-    strcat_s(g_config_path, "\\xbledctl.ini");
-}
-
-static void SaveConfig(int brightness, int mode_idx, bool start_with_windows, bool minimize_to_tray, uint64_t selected_device_id)
-{
-    FILE *f = nullptr;
-    fopen_s(&f, g_config_path, "w");
-    if (!f)
-        return;
-
-    fprintf(f, "[xbledctl]\n");
-    fprintf(f, "brightness=%d\n", ClampBrightness(brightness));
-    fprintf(f, "mode=%d\n", ClampModeIdx(mode_idx));
-    fprintf(f, "start_with_windows=%d\n", start_with_windows ? 1 : 0);
-    fprintf(f, "minimize_to_tray=%d\n", minimize_to_tray ? 1 : 0);
-    fprintf(f, "selected_controller_id=%016llX\n", (unsigned long long)selected_device_id);
-
-    for (int i = 0; i < g_profile_count; i++) {
-        fprintf(f, "profile=%016llX,%d,%d\n",
-                (unsigned long long)g_profiles[i].device_id,
-                ClampBrightness(g_profiles[i].brightness),
-                ClampModeIdx(g_profiles[i].mode_idx));
-    }
-
-    fclose(f);
-}
-
-static void LoadConfig(int *brightness, int *mode_idx, bool *start_with_windows, bool *minimize_to_tray, uint64_t *selected_device_id)
-{
-    *brightness = LED_BRIGHTNESS_DEFAULT;
-    *mode_idx = 1;
-    *start_with_windows = true;
-    *minimize_to_tray = true;
-    if (selected_device_id)
-        *selected_device_id = 0;
-    g_profile_count = 0;
-
-    FILE *f = nullptr;
-    fopen_s(&f, g_config_path, "r");
-    if (!f) return;
-
-    char line[256];
-    while (fgets(line, sizeof(line), f)) {
-        int val;
-        unsigned long long id = 0;
-        int p_brightness = 0;
-        int p_mode_idx = 0;
-        if (sscanf_s(line, "brightness=%d", &val) == 1)
-            *brightness = ClampBrightness(val);
-        else if (sscanf_s(line, "mode=%d", &val) == 1)
-            *mode_idx = ClampModeIdx(val);
-        else if (sscanf_s(line, "start_with_windows=%d", &val) == 1)
-            *start_with_windows = (val != 0);
-        else if (sscanf_s(line, "minimize_to_tray=%d", &val) == 1)
-            *minimize_to_tray = (val != 0);
-        else if (sscanf_s(line, "selected_controller_id=%llx", &id) == 1) {
-            if (selected_device_id)
-                *selected_device_id = (uint64_t)id;
-        } else if (sscanf_s(line, "profile=%llx,%d,%d", &id, &p_brightness, &p_mode_idx) == 3) {
-            SetProfileValue((uint64_t)id, p_brightness, p_mode_idx);
-        }
-    }
-    fclose(f);
-}
-
-static const char *AUTOSTART_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const char *AUTOSTART_VAL = "xbledctl";
-
-static void SetAutoStart(bool enable)
-{
-    HKEY hKey;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
-        return;
-
-    if (enable) {
-        char exe_path[MAX_PATH];
-        GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
-        char cmd[MAX_PATH + 32];
-        snprintf(cmd, sizeof(cmd), "\"%s\" --minimized", exe_path);
-        RegSetValueExA(hKey, AUTOSTART_VAL, 0, REG_SZ, (BYTE *)cmd, (DWORD)strlen(cmd) + 1);
-    } else {
-        RegDeleteValueA(hKey, AUTOSTART_VAL);
-    }
-    RegCloseKey(hKey);
-}
-
-static bool IsAutoStartEnabled()
-{
-    HKEY hKey;
-    if (RegOpenKeyExA(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
-        return false;
-    DWORD type, size = 0;
-    bool exists = RegQueryValueExA(hKey, AUTOSTART_VAL, nullptr, &type, nullptr, &size) == ERROR_SUCCESS;
-    RegCloseKey(hKey);
-    return exists;
-}
-
-#define WM_TRAYICON (WM_USER + 1)
-#define ID_TRAY_SHOW 1001
-#define ID_TRAY_QUIT 1002
-
-static NOTIFYICONDATAW g_nid = {};
-static HWND g_hwnd = nullptr;
-static bool g_minimized_to_tray = false;
-static int  g_redraw_frames = 3;
-
-static void AddTrayIcon(HWND hwnd)
-{
-    g_nid.cbSize = sizeof(g_nid);
-    g_nid.hWnd = hwnd;
-    g_nid.uID = 1;
-    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-    g_nid.uCallbackMessage = WM_TRAYICON;
-    g_nid.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"Xbox LED Control");
-    Shell_NotifyIconW(NIM_ADD, &g_nid);
-}
-
-static void RemoveTrayIcon()
-{
-    Shell_NotifyIconW(NIM_DELETE, &g_nid);
-}
-
-static void MinimizeToTray(HWND hwnd)
-{
-    ShowWindow(hwnd, SW_HIDE);
-    g_minimized_to_tray = true;
-}
-
-static void RestoreFromTray(HWND hwnd)
-{
-    ShowWindow(hwnd, SW_SHOW);
-    SetForegroundWindow(hwnd);
-    g_minimized_to_tray = false;
-    g_redraw_frames = 3;
-}
-
-static XboxController g_ctrl;
-static uint64_t       g_device_ids[MAX_CONTROLLERS] = {};
-static int            g_device_count = 0;
-static int            g_selected_device_idx = 0;
-static uint64_t       g_selected_device_id = 0;
-static int            g_brightness = LED_BRIGHTNESS_DEFAULT;
-static int            g_mode_idx   = 1;
-static char           g_status[128] = "Plug in your controller with a USB cable";
-static ImVec4         g_status_color;
-static bool           g_start_with_windows = true;
-static bool           g_minimize_to_tray = true;
-static bool           g_device_change_pending = false;
-static DWORD          g_device_change_tick = 0;
-static bool           g_device_removed = false;
-static bool           g_controller_present = false;
-
-enum WorkerCmd { CMD_NONE, CMD_REFRESH, CMD_REFRESH_APPLY, CMD_APPLY };
-static HANDLE         g_worker_thread = nullptr;
-static HANDLE         g_worker_event = nullptr;
-static volatile WorkerCmd g_worker_cmd = CMD_NONE;
-static volatile bool  g_worker_busy = false;
-static volatile int   g_worker_brightness = 0;
-static volatile int   g_worker_mode = 0;
-static volatile unsigned long long g_worker_device_id = 0;
-
-static const ImVec4 COL_WARN    = ImVec4(0.902f, 0.706f, 0.157f, 1.0f);
+enum StatusKind {
+    STATUS_INFO = 0,
+    STATUS_SUCCESS,
+    STATUS_WARN,
+    STATUS_ERROR
+};
 
 struct ModeEntry {
     const char *label;
@@ -284,15 +70,268 @@ static const ModeEntry MODES[] = {
 };
 static const int MODE_COUNT = sizeof(MODES) / sizeof(MODES[0]);
 
-static const ImVec4 COL_SUCCESS  = ImVec4(0.157f, 0.784f, 0.314f, 1.0f);
-static const ImVec4 COL_ERROR    = ImVec4(0.863f, 0.235f, 0.235f, 1.0f);
-static const ImVec4 COL_DIM      = ImVec4(0.549f, 0.549f, 0.588f, 1.0f);
-static const ImVec4 COL_TEXT     = ImVec4(0.902f, 0.902f, 0.922f, 1.0f);
-static const ImVec4 COL_ACCENT   = ImVec4(0.063f, 0.486f, 0.063f, 1.0f);
-static const ImVec4 COL_ACCENT_H = ImVec4(0.078f, 0.627f, 0.078f, 1.0f);
-static const ImVec4 COL_ACCENT_A = ImVec4(0.047f, 0.392f, 0.047f, 1.0f);
+/* Shared state protected by g_state_cs */
+static CRITICAL_SECTION  g_state_cs;
+static XboxController    g_ctrl;
+static ControllerProfile g_profiles[MAX_PROFILES] = {};
+static int               g_profile_count = 0;
+static uint64_t          g_device_ids[MAX_CONTROLLERS] = {};
+static int               g_device_count = 0;
+static int               g_selected_device_idx = 0;
+static uint64_t          g_selected_device_id = 0;
+static uint64_t          g_config_selected_device_id = 0;
+static int               g_default_brightness = LED_BRIGHTNESS_DEFAULT;
+static int               g_default_mode_idx = 1;
+static int               g_brightness = LED_BRIGHTNESS_DEFAULT;
+static int               g_mode_idx = 1;
+static char              g_status[128] = "Plug in your controller with a USB cable";
+static StatusKind        g_status_kind = STATUS_INFO;
+static bool              g_controller_present = false;
+static bool              g_start_with_windows = true;
+static bool              g_minimize_to_tray = true;
+static int               g_theme_mode = THEME_SYSTEM;
 
-static int FindDeviceIndex(uint64_t device_id)
+/* Worker coordination (protected by g_state_cs) */
+static HANDLE   g_worker_thread = nullptr;
+static HANDLE   g_worker_event = nullptr;
+static bool     g_worker_exit = false;
+static bool     g_worker_busy = false;
+static bool     g_pending_refresh = false;
+static bool     g_pending_refresh_apply = false;
+static bool     g_pending_apply = false;
+static int      g_pending_brightness = LED_BRIGHTNESS_DEFAULT;
+static int      g_pending_mode_idx = 1;
+static uint64_t g_pending_device_id = 0;
+
+/* UI / Win32 state (main thread only) */
+static NOTIFYICONDATAW g_nid = {};
+static HWND            g_hwnd = nullptr;
+static HICON           g_hIconBig = nullptr;
+static HICON           g_hIconSmall = nullptr;
+static UINT            g_msg_taskbar_created = 0;
+static bool            g_minimized_to_tray = false;
+static int             g_redraw_frames = 3;
+static bool            g_device_change_pending = false;
+static DWORD           g_device_change_tick = 0;
+static bool            g_device_removed = false;
+static float           g_dpi_scale = 1.0f;
+static bool            g_is_dark = true;
+static ThemePalette    g_palette = {};
+
+struct UiSnapshot {
+    int        device_count;
+    uint64_t   device_ids[MAX_CONTROLLERS];
+    int        selected_device_idx;
+    uint64_t   selected_device_id;
+    int        brightness;
+    int        mode_idx;
+    bool       controller_present;
+    bool       worker_busy;
+    char       status[128];
+    StatusKind status_kind;
+    bool       start_with_windows;
+    bool       minimize_to_tray;
+    int        theme_mode;
+};
+
+static int ClampBrightness(int value)
+{
+    if (value < LED_BRIGHTNESS_MIN) return LED_BRIGHTNESS_MIN;
+    if (value > LED_BRIGHTNESS_MAX) return LED_BRIGHTNESS_MAX;
+    return value;
+}
+
+static int ClampModeIdx(int value)
+{
+    if (value < 0 || value >= MODE_COUNT) return 1;
+    return value;
+}
+
+static int ClampThemeMode(int value)
+{
+    if (value < THEME_SYSTEM || value > THEME_LIGHT) return THEME_SYSTEM;
+    return value;
+}
+
+static int FindProfileIndexLocked(uint64_t device_id)
+{
+    for (int i = 0; i < g_profile_count; i++) {
+        if (g_profiles[i].device_id == device_id)
+            return i;
+    }
+    return -1;
+}
+
+static void SetProfileValueLocked(uint64_t device_id, int brightness, int mode_idx)
+{
+    if (device_id == 0)
+        return;
+
+    int idx = FindProfileIndexLocked(device_id);
+    if (idx < 0) {
+        if (g_profile_count < MAX_PROFILES) {
+            idx = g_profile_count++;
+        } else {
+            idx = MAX_PROFILES - 1;
+        }
+        g_profiles[idx].device_id = device_id;
+    }
+
+    g_profiles[idx].brightness = ClampBrightness(brightness);
+    g_profiles[idx].mode_idx = ClampModeIdx(mode_idx);
+}
+
+static bool GetProfileValueLocked(uint64_t device_id, int *brightness, int *mode_idx)
+{
+    int idx = FindProfileIndexLocked(device_id);
+    if (idx < 0)
+        return false;
+
+    if (brightness) *brightness = g_profiles[idx].brightness;
+    if (mode_idx)   *mode_idx   = g_profiles[idx].mode_idx;
+    return true;
+}
+
+static void InitConfigPath()
+{
+    GetModuleFileNameA(nullptr, g_config_path, MAX_PATH);
+    PathRemoveFileSpecA(g_config_path);
+    strcat_s(g_config_path, "\\xbledctl.ini");
+}
+
+static void SaveConfigLocked()
+{
+    FILE *f = nullptr;
+    fopen_s(&f, g_config_path, "w");
+    if (!f)
+        return;
+
+    fprintf(f, "[xbledctl]\n");
+    fprintf(f, "brightness=%d\n", ClampBrightness(g_brightness));
+    fprintf(f, "mode=%d\n", ClampModeIdx(g_mode_idx));
+    fprintf(f, "start_with_windows=%d\n", g_start_with_windows ? 1 : 0);
+    fprintf(f, "minimize_to_tray=%d\n", g_minimize_to_tray ? 1 : 0);
+    fprintf(f, "theme=%d\n", ClampThemeMode(g_theme_mode));
+    fprintf(f, "selected_controller_id=%016llX\n", (unsigned long long)g_selected_device_id);
+
+    for (int i = 0; i < g_profile_count; i++) {
+        fprintf(f, "profile=%016llX,%d,%d\n",
+                (unsigned long long)g_profiles[i].device_id,
+                ClampBrightness(g_profiles[i].brightness),
+                ClampModeIdx(g_profiles[i].mode_idx));
+    }
+
+    fclose(f);
+}
+
+static void LoadConfigLocked()
+{
+    g_brightness = LED_BRIGHTNESS_DEFAULT;
+    g_mode_idx = 1;
+    g_start_with_windows = true;
+    g_minimize_to_tray = true;
+    g_theme_mode = THEME_SYSTEM;
+    g_config_selected_device_id = 0;
+    g_profile_count = 0;
+
+    FILE *f = nullptr;
+    fopen_s(&f, g_config_path, "r");
+    if (!f) return;
+
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        int val = 0;
+        unsigned long long id = 0;
+        int p_brightness = 0;
+        int p_mode_idx = 0;
+        if (sscanf_s(line, "brightness=%d", &val) == 1)
+            g_brightness = ClampBrightness(val);
+        else if (sscanf_s(line, "mode=%d", &val) == 1)
+            g_mode_idx = ClampModeIdx(val);
+        else if (sscanf_s(line, "start_with_windows=%d", &val) == 1)
+            g_start_with_windows = (val != 0);
+        else if (sscanf_s(line, "minimize_to_tray=%d", &val) == 1)
+            g_minimize_to_tray = (val != 0);
+        else if (sscanf_s(line, "theme=%d", &val) == 1)
+            g_theme_mode = ClampThemeMode(val);
+        else if (sscanf_s(line, "selected_controller_id=%llx", &id) == 1)
+            g_config_selected_device_id = (uint64_t)id;
+        else if (sscanf_s(line, "profile=%llx,%d,%d", &id, &p_brightness, &p_mode_idx) == 3)
+            SetProfileValueLocked((uint64_t)id, p_brightness, p_mode_idx);
+    }
+    fclose(f);
+
+    g_default_brightness = g_brightness;
+    g_default_mode_idx = g_mode_idx;
+}
+
+static const char *AUTOSTART_KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const char *AUTOSTART_VAL = "xbledctl";
+
+static void SetAutoStart(bool enable)
+{
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_SET_VALUE, &hKey) != ERROR_SUCCESS)
+        return;
+
+    if (enable) {
+        char exe_path[MAX_PATH];
+        GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+        char cmd[MAX_PATH + 32];
+        snprintf(cmd, sizeof(cmd), "\"%s\" --minimized", exe_path);
+        RegSetValueExA(hKey, AUTOSTART_VAL, 0, REG_SZ, (BYTE *)cmd, (DWORD)strlen(cmd) + 1);
+    } else {
+        RegDeleteValueA(hKey, AUTOSTART_VAL);
+    }
+    RegCloseKey(hKey);
+}
+
+static bool IsAutoStartEnabled()
+{
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, AUTOSTART_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS)
+        return false;
+    DWORD type = 0, size = 0;
+    bool exists = RegQueryValueExA(hKey, AUTOSTART_VAL, nullptr, &type, nullptr, &size) == ERROR_SUCCESS;
+    RegCloseKey(hKey);
+    return exists;
+}
+
+static void AddTrayIcon(HWND hwnd)
+{
+    memset(&g_nid, 0, sizeof(g_nid));
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uCallbackMessage = WM_TRAYICON;
+    g_nid.hIcon = g_hIconSmall ? g_hIconSmall : LoadIcon(nullptr, IDI_APPLICATION);
+    wcscpy_s(g_nid.szTip, L"Xbox LED Control");
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+}
+
+static void RemoveTrayIcon()
+{
+    Shell_NotifyIconW(NIM_DELETE, &g_nid);
+}
+
+static void MinimizeToTray(HWND hwnd)
+{
+    ShowWindow(hwnd, SW_HIDE);
+    g_minimized_to_tray = true;
+}
+
+static void RestoreFromTray(HWND hwnd)
+{
+    ShowWindow(hwnd, SW_SHOW);
+    if (IsIconic(hwnd))
+        ShowWindow(hwnd, SW_RESTORE);
+    SetForegroundWindow(hwnd);
+    g_minimized_to_tray = false;
+    g_redraw_frames = 3;
+}
+
+static int FindDeviceIndexLocked(uint64_t device_id)
 {
     for (int i = 0; i < g_device_count; i++) {
         if (g_device_ids[i] == device_id)
@@ -301,24 +340,22 @@ static int FindDeviceIndex(uint64_t device_id)
     return -1;
 }
 
-static void LoadSelectedProfile()
+static void LoadSelectedProfileLocked()
 {
     int brightness = g_default_brightness;
     int mode_idx = g_default_mode_idx;
 
     if (g_selected_device_id != 0)
-        GetProfileValue(g_selected_device_id, &brightness, &mode_idx);
+        GetProfileValueLocked(g_selected_device_id, &brightness, &mode_idx);
 
     g_brightness = ClampBrightness(brightness);
     g_mode_idx = ClampModeIdx(mode_idx);
 }
 
-static void SetDiscoveredDevices(const uint64_t *device_ids, int count)
+static void SetDiscoveredDevicesLocked(const uint64_t *device_ids, int count)
 {
-    if (count < 0)
-        count = 0;
-    if (count > MAX_CONTROLLERS)
-        count = MAX_CONTROLLERS;
+    if (count < 0) count = 0;
+    if (count > MAX_CONTROLLERS) count = MAX_CONTROLLERS;
 
     g_device_count = count;
     for (int i = 0; i < count; i++)
@@ -335,9 +372,9 @@ static void SetDiscoveredDevices(const uint64_t *device_ids, int count)
 
     int idx = -1;
     if (g_selected_device_id != 0)
-        idx = FindDeviceIndex(g_selected_device_id);
+        idx = FindDeviceIndexLocked(g_selected_device_id);
     if (idx < 0 && g_config_selected_device_id != 0)
-        idx = FindDeviceIndex(g_config_selected_device_id);
+        idx = FindDeviceIndexLocked(g_config_selected_device_id);
     if (idx < 0)
         idx = 0;
 
@@ -345,157 +382,243 @@ static void SetDiscoveredDevices(const uint64_t *device_ids, int count)
     g_selected_device_id = g_device_ids[idx];
     g_config_selected_device_id = g_selected_device_id;
     g_controller_present = true;
-    LoadSelectedProfile();
+    LoadSelectedProfileLocked();
 }
 
-static bool RefreshControllerList()
-{
-    uint64_t ids[MAX_CONTROLLERS] = {};
-    int count = 0;
-    if (!xbox_enumerate_devices(ids, MAX_CONTROLLERS, &count) || count <= 0) {
-        SetDiscoveredDevices(ids, 0);
-        return false;
-    }
-
-    SetDiscoveredDevices(ids, count);
-    return true;
-}
-
-static void SetStatus(const char *msg, const ImVec4 &col)
+static void SetStatusLocked(const char *msg, StatusKind kind)
 {
     snprintf(g_status, sizeof(g_status), "%s", msg);
-    g_status_color = col;
+    g_status_kind = kind;
+}
+
+static void NotifyUiUpdate()
+{
+    if (g_hwnd)
+        PostMessageW(g_hwnd, WM_WORKER_UPDATE, 0, 0);
+}
+
+static void PostRefreshCommand(bool auto_apply)
+{
+    EnterCriticalSection(&g_state_cs);
+    g_pending_refresh = true;
+    if (auto_apply)
+        g_pending_refresh_apply = true;
+    SetStatusLocked(auto_apply ? "Controller detected - applying settings..." : "Searching for controller...", STATUS_INFO);
+    LeaveCriticalSection(&g_state_cs);
+
+    SetEvent(g_worker_event);
     g_redraw_frames = 3;
 }
 
-static void PostWorkerCmd(WorkerCmd cmd)
+static void PostApplyCommand()
 {
-    if (g_worker_busy)
-        return;
-    if (cmd == CMD_APPLY) {
-        g_worker_brightness = ClampBrightness(g_brightness);
-        g_worker_mode = ClampModeIdx(g_mode_idx);
-        g_worker_device_id = (unsigned long long)g_selected_device_id;
-    }
-    g_worker_cmd = cmd;
-    g_worker_busy = true;
+    EnterCriticalSection(&g_state_cs);
+    g_pending_apply = true;
+    g_pending_brightness = ClampBrightness(g_brightness);
+    g_pending_mode_idx = ClampModeIdx(g_mode_idx);
+    g_pending_device_id = g_selected_device_id;
+    SetStatusLocked("Applying settings...", STATUS_INFO);
+    LeaveCriticalSection(&g_state_cs);
+
     SetEvent(g_worker_event);
+    g_redraw_frames = 3;
 }
 
 static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
 {
     while (WaitForSingleObject(g_worker_event, INFINITE) == WAIT_OBJECT_0) {
-        WorkerCmd cmd = g_worker_cmd;
-        g_worker_cmd = CMD_NONE;
+        for (;;) {
+            bool do_exit = false;
+            bool do_refresh = false;
+            bool do_refresh_apply = false;
+            bool do_apply = false;
+            int apply_brightness = 0;
+            int apply_mode_idx = 1;
+            uint64_t apply_device_id = 0;
 
-        if (cmd == CMD_REFRESH || cmd == CMD_REFRESH_APPLY) {
-            if (RefreshControllerList()) {
-                SetStatus("Ready - drag the slider or pick a mode", COL_SUCCESS);
-                if (cmd == CMD_REFRESH_APPLY) {
+            EnterCriticalSection(&g_state_cs);
+            if (g_worker_exit) {
+                do_exit = true;
+            } else if (g_pending_refresh) {
+                do_refresh = true;
+                do_refresh_apply = g_pending_refresh_apply;
+                g_pending_refresh = false;
+                g_pending_refresh_apply = false;
+                g_worker_busy = true;
+            } else if (g_pending_apply) {
+                do_apply = true;
+                apply_brightness = g_pending_brightness;
+                apply_mode_idx = g_pending_mode_idx;
+                apply_device_id = g_pending_device_id;
+                g_pending_apply = false;
+                g_worker_busy = true;
+            } else {
+                g_worker_busy = false;
+            }
+            LeaveCriticalSection(&g_state_cs);
+
+            if (do_exit)
+                return 0;
+
+            if (!do_refresh && !do_apply) {
+                NotifyUiUpdate();
+                break;
+            }
+
+            if (do_refresh) {
+                uint64_t ids[MAX_CONTROLLERS] = {};
+                int count = 0;
+                bool found = xbox_enumerate_devices(ids, MAX_CONTROLLERS, &count) && count > 0;
+
+                if (!found) {
+                    EnterCriticalSection(&g_state_cs);
+                    SetDiscoveredDevicesLocked(ids, 0);
+                    SetStatusLocked("Plug in your controller with a USB cable", STATUS_INFO);
+                    LeaveCriticalSection(&g_state_cs);
+                } else if (!do_refresh_apply) {
+                    EnterCriticalSection(&g_state_cs);
+                    SetDiscoveredDevicesLocked(ids, count);
+                    SetStatusLocked("Ready - adjust brightness or pick a mode", STATUS_SUCCESS);
+                    LeaveCriticalSection(&g_state_cs);
+                } else {
+                    struct PendingProfile {
+                        uint64_t id;
+                        int bright;
+                        int mode_idx;
+                    } targets[MAX_CONTROLLERS] = {};
+
+                    EnterCriticalSection(&g_state_cs);
+                    SetDiscoveredDevicesLocked(ids, count);
+                    int target_count = g_device_count;
+                    for (int i = 0; i < target_count; i++) {
+                        targets[i].id = g_device_ids[i];
+                        targets[i].bright = g_default_brightness;
+                        targets[i].mode_idx = g_default_mode_idx;
+                        GetProfileValueLocked(targets[i].id, &targets[i].bright, &targets[i].mode_idx);
+                        targets[i].mode_idx = ClampModeIdx(targets[i].mode_idx);
+                        targets[i].bright = ClampBrightness(targets[i].bright);
+                        if (targets[i].mode_idx == 0)
+                            targets[i].bright = 0;
+                    }
+                    LeaveCriticalSection(&g_state_cs);
+
                     int applied = 0;
                     int failed = 0;
-
-                    for (int i = 0; i < g_device_count; i++) {
-                        uint64_t device_id = g_device_ids[i];
-                        int mode_idx = g_default_mode_idx;
-                        int bright = g_default_brightness;
-                        GetProfileValue(device_id, &bright, &mode_idx);
-
-                        mode_idx = ClampModeIdx(mode_idx);
-                        bright = ClampBrightness(bright);
-                        if (mode_idx == 0)
-                            bright = 0;
-
-                        if (!xbox_open_device(&g_ctrl, device_id)) {
+                    for (int i = 0; i < target_count; i++) {
+                        if (!xbox_open_device(&g_ctrl, targets[i].id)) {
                             failed++;
                             continue;
                         }
-
-                        bool ok = xbox_set_led(&g_ctrl, (uint8_t)MODES[mode_idx].value, (uint8_t)bright);
+                        bool ok = xbox_set_led(&g_ctrl, (uint8_t)MODES[targets[i].mode_idx].value, (uint8_t)targets[i].bright);
                         xbox_close(&g_ctrl);
-
-                        if (ok) {
-                            applied++;
-                        } else {
-                            failed++;
-                        }
+                        if (ok) applied++;
+                        else    failed++;
                     }
 
+                    EnterCriticalSection(&g_state_cs);
                     if (applied > 0) {
                         if (failed == 0)
-                            SetStatus("Controllers detected - settings applied", COL_SUCCESS);
+                            SetStatusLocked("Controller connected - settings applied", STATUS_SUCCESS);
                         else
-                            SetStatus("Some controllers applied - try Refresh", COL_WARN);
+                            SetStatusLocked("Some controllers applied - try Refresh", STATUS_WARN);
                     } else {
-                        SetStatus("Command failed - try Refresh to reconnect", COL_ERROR);
+                        SetStatusLocked("Could not apply settings - try Refresh", STATUS_ERROR);
                     }
+                    LeaveCriticalSection(&g_state_cs);
                 }
-            } else {
-                SetStatus("Plug in your controller with a USB cable", COL_DIM);
-            }
-        } else if (cmd == CMD_APPLY) {
-            int mode_idx = ClampModeIdx(g_worker_mode);
-            int mode_val = MODES[mode_idx].value;
-            int bright = ClampBrightness(g_worker_brightness);
-            uint64_t device_id = (uint64_t)g_worker_device_id;
-            if (mode_idx == 0) bright = 0;
+            } else if (do_apply) {
+                int mode_idx = ClampModeIdx(apply_mode_idx);
+                int bright = ClampBrightness(apply_brightness);
+                int send_bright = (mode_idx == 0) ? 0 : bright;
 
-            if (device_id == 0) {
-                SetStatus("No controller selected - click Refresh", COL_ERROR);
-            } else if (!xbox_open_device(&g_ctrl, device_id)) {
-                RefreshControllerList();
-                if (g_controller_present)
-                    SetStatus("Selected controller unavailable - choose another", COL_WARN);
-                else
-                    SetStatus("Cannot open controller - try Refresh", COL_ERROR);
-            } else {
-                bool ok = xbox_set_led(&g_ctrl, (uint8_t)mode_val, (uint8_t)bright);
-                xbox_close(&g_ctrl);
-                if (ok) {
-                    SetProfileValue(device_id, bright, mode_idx);
-                    g_selected_device_id = device_id;
-                    g_config_selected_device_id = device_id;
-                    if (bright == 0 || mode_idx == 0) {
-                        SetStatus("LED turned off", COL_SUCCESS);
-                    } else {
-                        char buf[128];
-                        snprintf(buf, sizeof(buf), "LED: %s at brightness %d/%d",
-                                 MODES[mode_idx].label, bright, LED_BRIGHTNESS_MAX);
-                        SetStatus(buf, COL_SUCCESS);
-                    }
-                    SaveConfig(g_brightness, g_mode_idx, g_start_with_windows, g_minimize_to_tray, g_selected_device_id);
+                if (apply_device_id == 0) {
+                    EnterCriticalSection(&g_state_cs);
+                    SetStatusLocked("No controller selected - click Refresh", STATUS_ERROR);
+                    LeaveCriticalSection(&g_state_cs);
+                } else if (!xbox_open_device(&g_ctrl, apply_device_id)) {
+                    uint64_t ids[MAX_CONTROLLERS] = {};
+                    int count = 0;
+                    bool found = xbox_enumerate_devices(ids, MAX_CONTROLLERS, &count) && count > 0;
+
+                    EnterCriticalSection(&g_state_cs);
+                    SetDiscoveredDevicesLocked(ids, found ? count : 0);
+                    if (g_controller_present)
+                        SetStatusLocked("Selected controller unavailable - choose another", STATUS_WARN);
+                    else
+                        SetStatusLocked("Controller disconnected - plug in via USB", STATUS_ERROR);
+                    LeaveCriticalSection(&g_state_cs);
                 } else {
-                    SetStatus("Command failed - try Refresh to reconnect", COL_ERROR);
+                    bool ok = xbox_set_led(&g_ctrl, (uint8_t)MODES[mode_idx].value, (uint8_t)send_bright);
+                    xbox_close(&g_ctrl);
+
+                    EnterCriticalSection(&g_state_cs);
+                    if (ok) {
+                        SetProfileValueLocked(apply_device_id, send_bright, mode_idx);
+                        g_selected_device_id = apply_device_id;
+                        g_config_selected_device_id = apply_device_id;
+                        if (send_bright == 0 || mode_idx == 0) {
+                            SetStatusLocked("LED turned off", STATUS_SUCCESS);
+                        } else {
+                            int pct = (int)lroundf((float)send_bright * 100.0f / (float)LED_BRIGHTNESS_MAX);
+                            char buf[128];
+                            snprintf(buf, sizeof(buf), "LED set to %s (%d%%)", MODES[mode_idx].label, pct);
+                            SetStatusLocked(buf, STATUS_SUCCESS);
+                        }
+                        SaveConfigLocked();
+                    } else {
+                        SetStatusLocked("Failed to update LED - try Refresh", STATUS_ERROR);
+                    }
+                    LeaveCriticalSection(&g_state_cs);
                 }
             }
+
+            NotifyUiUpdate();
         }
-        g_worker_busy = false;
     }
     return 0;
 }
 
-static void ApplyLed()
+static void ApplyCurrentTheme(HWND hwnd)
 {
-    SetStatus("Sending command...", COL_DIM);
-    PostWorkerCmd(CMD_APPLY);
+    EnterCriticalSection(&g_state_cs);
+    int mode = g_theme_mode;
+    LeaveCriticalSection(&g_state_cs);
+
+    g_is_dark = ResolveIsDarkTheme(mode);
+    g_palette = ApplyAppTheme(g_is_dark, g_dpi_scale);
+    ApplyWindowTitleBarTheme(hwnd, g_is_dark);
+    g_redraw_frames = 3;
 }
 
-static void RefreshController()
+static void LoadFontsForDpi(ImGuiIO &io, float scale, ImFont **outDefault, ImFont **outTitle, ImFont **outSub, ImFont **outBig)
 {
-    SetStatus("Searching for controller...", COL_DIM);
-    PostWorkerCmd(CMD_REFRESH);
-}
+    io.Fonts->Clear();
 
-static void TryAutoApply()
-{
-    SetStatus("Controller detected - applying settings...", COL_DIM);
-    PostWorkerCmd(CMD_REFRESH_APPLY);
+    ImFont *def   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf",  16.0f * scale);
+    ImFont *title = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 22.0f * scale);
+    ImFont *sub   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 12.0f * scale);
+    ImFont *big   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 24.0f * scale);
+
+    if (!def)   def   = io.Fonts->AddFontDefault();
+    if (!title) title = def;
+    if (!sub)   sub   = def;
+    if (!big)   big   = title;
+
+    *outDefault = def;
+    *outTitle   = title;
+    *outSub     = sub;
+    *outBig     = big;
 }
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
+
+    if (g_msg_taskbar_created != 0 && msg == g_msg_taskbar_created) {
+        AddTrayIcon(hWnd);
+        return 0;
+    }
 
     switch (msg) {
     case WM_MOUSEMOVE:
@@ -508,33 +631,59 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_PAINT:
         g_redraw_frames = 3;
         break;
+
+    case WM_WORKER_UPDATE:
+        g_redraw_frames = 3;
+        return 0;
+
+    case WM_SETTINGCHANGE:
+        if (lParam && _wcsicmp((LPCWSTR)lParam, L"ImmersiveColorSet") == 0) {
+            EnterCriticalSection(&g_state_cs);
+            int mode = g_theme_mode;
+            LeaveCriticalSection(&g_state_cs);
+            if (mode == THEME_SYSTEM) {
+                ApplyCurrentTheme(hWnd);
+            }
+        }
+        return 0;
+
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED) {
-            if (g_minimize_to_tray) {
+            EnterCriticalSection(&g_state_cs);
+            bool min_tray = g_minimize_to_tray;
+            LeaveCriticalSection(&g_state_cs);
+            if (min_tray) {
                 MinimizeToTray(hWnd);
                 return 0;
             }
         }
         g_ResizeWidth  = (UINT)LOWORD(lParam);
         g_ResizeHeight = (UINT)HIWORD(lParam);
+        g_redraw_frames = 3;
         return 0;
 
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
-        if ((wParam & 0xfff0) == SC_CLOSE && g_minimize_to_tray) {
-            MinimizeToTray(hWnd);
-            return 0;
+        if ((wParam & 0xfff0) == SC_CLOSE) {
+            EnterCriticalSection(&g_state_cs);
+            bool min_tray = g_minimize_to_tray;
+            LeaveCriticalSection(&g_state_cs);
+            if (min_tray) {
+                MinimizeToTray(hWnd);
+                return 0;
+            }
         }
         break;
 
     case WM_TRAYICON:
-        if (lParam == WM_LBUTTONDBLCLK) {
+        if (lParam == WM_LBUTTONDBLCLK || lParam == WM_LBUTTONUP) {
             RestoreFromTray(hWnd);
         } else if (lParam == WM_RBUTTONUP) {
             POINT pt;
             GetCursorPos(&pt);
             HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"Show");
+            AppendMenuW(menu, MF_STRING, ID_TRAY_SHOW, L"Open Xbox LED Control");
+            AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, ID_TRAY_QUIT, L"Quit");
             SetForegroundWindow(hWnd);
             TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hWnd, nullptr);
@@ -550,12 +699,8 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return 0;
 
-    case WM_DEVICECHANGE: {
-        if (wParam == DBT_DEVICEARRIVAL) {
-            g_device_change_pending = true;
-            g_device_change_tick = GetTickCount();
-        }
-        if (wParam == DBT_DEVNODES_CHANGED) {
+    case WM_DEVICECHANGE:
+        if (wParam == DBT_DEVICEARRIVAL || wParam == DBT_DEVNODES_CHANGED) {
             if (!g_device_change_pending) {
                 g_device_change_pending = true;
                 g_device_change_tick = GetTickCount();
@@ -565,7 +710,6 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
             g_device_removed = true;
         }
         return 0;
-    }
 
     case WM_DESTROY:
         RemoveTrayIcon();
@@ -575,181 +719,333 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
     return DefWindowProcW(hWnd, msg, wParam, lParam);
 }
 
+static ImVec4 StatusKindColor(StatusKind kind, const ThemePalette &p)
+{
+    switch (kind) {
+    case STATUS_SUCCESS: return p.success;
+    case STATUS_WARN:    return p.warn;
+    case STATUS_ERROR:   return p.error;
+    default:             return p.text_muted;
+    }
+}
+
+static void DrawXboxLedPreview(ImVec2 center, float radius, float intensity, const ThemePalette &p)
+{
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    if (intensity > 0.01f) {
+        ImVec4 glow = p.accent_glow;
+        glow.w = 0.18f * intensity;
+        dl->AddCircleFilled(center, radius * 1.55f, ImGui::ColorConvertFloat4ToU32(glow), 24);
+        glow.w = 0.32f * intensity;
+        dl->AddCircleFilled(center, radius * 1.25f, ImGui::ColorConvertFloat4ToU32(glow), 24);
+    }
+
+    ImVec4 base = p.surface_bg;
+    dl->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(base), 24);
+
+    if (intensity > 0.01f) {
+        ImVec4 core = ImVec4(
+            p.accent.x + (p.accent_glow.x - p.accent.x) * intensity,
+            p.accent.y + (p.accent_glow.y - p.accent.y) * intensity,
+            p.accent.z + (p.accent_glow.z - p.accent.z) * intensity,
+            0.35f + 0.65f * intensity
+        );
+        dl->AddCircleFilled(center, radius * 0.78f, ImGui::ColorConvertFloat4ToU32(core), 24);
+    }
+
+    dl->AddCircle(center, radius, ImGui::ColorConvertFloat4ToU32(p.border), 24, 1.5f);
+}
+
 static void RenderGui(ImFont *fontTitle, ImFont *fontSub, ImFont *fontBig)
 {
+    UiSnapshot snap = {};
+    EnterCriticalSection(&g_state_cs);
+    snap.device_count = g_device_count;
+    for (int i = 0; i < MAX_CONTROLLERS; i++)
+        snap.device_ids[i] = g_device_ids[i];
+    snap.selected_device_idx = g_selected_device_idx;
+    snap.selected_device_id = g_selected_device_id;
+    snap.brightness = g_brightness;
+    snap.mode_idx = g_mode_idx;
+    snap.controller_present = g_controller_present;
+    snap.worker_busy = g_worker_busy;
+    snprintf(snap.status, sizeof(snap.status), "%s", g_status);
+    snap.status_kind = g_status_kind;
+    snap.start_with_windows = g_start_with_windows;
+    snap.minimize_to_tray = g_minimize_to_tray;
+    snap.theme_mode = g_theme_mode;
+    LeaveCriticalSection(&g_state_cs);
+
+    const ThemePalette &p = g_palette;
+    const float s = g_dpi_scale;
+
     ImGuiIO &io = ImGui::GetIO();
     ImGui::SetNextWindowPos(ImVec2(0, 0));
     ImGui::SetNextWindowSize(io.DisplaySize);
     ImGui::Begin("##main", nullptr,
         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse |
-        ImGuiWindowFlags_NoBringToFrontOnFocus);
+        ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar);
 
-    ImGui::PushFont(fontTitle);
-    ImGui::Text("Xbox LED Control");
-    ImGui::PopFont();
+    /* --- Header: Title + Connection Pill + Theme Switcher --- */
+    ImGui::BeginGroup();
+    {
+        ImGui::PushFont(fontTitle);
+        ImGui::TextUnformatted("Xbox LED Control");
+        ImGui::PopFont();
+
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        ImVec2 dotPos = ImGui::GetCursorScreenPos();
+        dotPos.x += 5.0f * s;
+        dotPos.y += 9.0f * s;
+        ImVec4 dotCol = snap.controller_present ? p.success : p.error;
+        dl->AddCircleFilled(dotPos, 4.5f * s, ImGui::ColorConvertFloat4ToU32(dotCol), 16);
+
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 15.0f * s);
+        ImGui::PushFont(fontSub);
+        ImGui::TextColored(dotCol, snap.controller_present ? "CONNECTED" : "DISCONNECTED");
+        ImGui::PopFont();
+    }
+    ImGui::EndGroup();
+
+    /* Right-aligned compact Theme Switcher */
+    {
+        const char *theme_labels[3] = { "Auto", "Dark", "Light" };
+        float btn_w = 46.0f * s;
+        float gap = 4.0f * s;
+        float total_w = btn_w * 3 + gap * 2 + 8.0f * s;
+
+        ImGui::SameLine(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - total_w);
+        ImGui::BeginChild("##theme_pill", ImVec2(total_w, 32.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+        ImGui::SetCursorPos(ImVec2(4.0f * s, 3.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(4.0f * s, 3.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * s);
+
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) ImGui::SameLine(0, gap);
+            bool active = (snap.theme_mode == i);
+            if (active) {
+                ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
+                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button,        ImVec4(0, 0, 0, 0));
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.surface_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.surface_active);
+                ImGui::PushStyleColor(ImGuiCol_Text,          p.text_muted);
+            }
+
+            if (ImGui::Button(theme_labels[i], ImVec2(btn_w, 24.0f * s))) {
+                EnterCriticalSection(&g_state_cs);
+                g_theme_mode = i;
+                SaveConfigLocked();
+                LeaveCriticalSection(&g_state_cs);
+                ApplyCurrentTheme(g_hwnd);
+            }
+            ImGui::PopStyleColor(4);
+        }
+
+        ImGui::PopStyleVar(2);
+        ImGui::EndChild();
+    }
+
     ImGui::Spacing();
 
-    ImGui::BeginChild("##ctrl_card", ImVec2(-1, 55), ImGuiChildFlags_Borders);
+    /* --- Controller Card --- */
+    ImGui::BeginChild("##ctrl_card", ImVec2(-1, 68.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     {
         ImGui::PushFont(fontSub);
-        ImGui::TextColored(COL_DIM, "CONTROLLER");
-        ImGui::SameLine(0, 10);
-        if (g_controller_present)
-            ImGui::TextColored(COL_SUCCESS, "  CONNECTED");
-        else
-            ImGui::TextColored(COL_ERROR, "  DISCONNECTED");
+        ImGui::TextColored(p.text_muted, "CONTROLLER");
         ImGui::PopFont();
+        ImGui::Spacing();
+
+        if (snap.device_count > 0) {
+            if (snap.device_count == 1) {
+                ImGui::Text("Xbox Controller 1");
+                ImGui::SameLine();
+                ImGui::TextColored(p.text_muted, "(USB)");
+            } else {
+                const char *items[MAX_CONTROLLERS] = {};
+                char labels[MAX_CONTROLLERS][64] = {};
+                for (int i = 0; i < snap.device_count; i++) {
+                    snprintf(labels[i], sizeof(labels[i]), "Xbox Controller %d", i + 1);
+                    items[i] = labels[i];
+                }
+                int selected = snap.selected_device_idx;
+                if (selected < 0 || selected >= snap.device_count)
+                    selected = 0;
+
+                ImGui::SetNextItemWidth(-1);
+                ImGui::BeginDisabled(snap.worker_busy);
+                if (ImGui::Combo("##controller_select", &selected, items, snap.device_count)) {
+                    if (selected >= 0 && selected < snap.device_count) {
+                        EnterCriticalSection(&g_state_cs);
+                        g_selected_device_idx = selected;
+                        g_selected_device_id = g_device_ids[selected];
+                        g_config_selected_device_id = g_selected_device_id;
+                        LoadSelectedProfileLocked();
+                        SaveConfigLocked();
+                        SetStatusLocked("Controller selected", STATUS_INFO);
+                        LeaveCriticalSection(&g_state_cs);
+                        g_redraw_frames = 3;
+                    }
+                }
+                ImGui::EndDisabled();
+            }
+        } else {
+            ImGui::TextColored(p.text_muted, "No controller detected - plug in via USB cable");
+        }
+    }
+    ImGui::EndChild();
+    ImGui::Spacing();
+
+    /* --- Brightness Card --- */
+    ImGui::BeginChild("##bright_card", ImVec2(-1, 118.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
+    {
+        float pct_f = (snap.mode_idx == 0) ? 0.0f : ((float)snap.brightness / (float)LED_BRIGHTNESS_MAX);
+        int pct_int = (int)lroundf(((float)snap.brightness * 100.0f) / (float)LED_BRIGHTNESS_MAX);
+
+        ImGui::PushFont(fontSub);
+        ImGui::TextColored(p.text_muted, "BRIGHTNESS");
+        ImGui::PopFont();
+
+        /* Live LED Glow Preview + Percentage Readout on the right */
+        ImVec2 cardPos = ImGui::GetWindowPos();
+        float cardW = ImGui::GetWindowWidth();
+        float rightPad = ImGui::GetStyle().WindowPadding.x;
+
+        char pct_buf[32];
+        snprintf(pct_buf, sizeof(pct_buf), "%d%%", pct_int);
+        ImGui::PushFont(fontBig);
+        ImVec2 textSz = ImGui::CalcTextSize(pct_buf);
+        ImGui::SameLine(cardW - rightPad - textSz.x);
+        ImGui::TextColored(snap.brightness > 0 && snap.mode_idx != 0 ? p.accent_glow : p.text_muted, "%s", pct_buf);
+        ImGui::PopFont();
+
+        ImVec2 previewCenter(cardPos.x + cardW - rightPad - textSz.x - 20.0f * s, cardPos.y + 24.0f * s);
+        DrawXboxLedPreview(previewCenter, 9.0f * s, pct_f, p);
 
         ImGui::Spacing();
-        if (!g_controller_present) {
-            ImGui::TextColored(COL_DIM, "Connect an Xbox controller via USB");
-        }
-    }
-    ImGui::EndChild();
-    ImGui::Spacing();
 
-    ImGui::BeginChild("##controller_select_card", ImVec2(-1, 70), ImGuiChildFlags_Borders);
-    {
-        ImGui::PushFont(fontSub);
-        ImGui::TextColored(COL_DIM, "SELECT CONTROLLER");
-        ImGui::PopFont();
-
-        if (g_device_count > 0) {
-            const char *items[MAX_CONTROLLERS] = {};
-            char labels[MAX_CONTROLLERS][96] = {};
-            for (int i = 0; i < g_device_count; i++) {
-                unsigned long long device_id = (unsigned long long)g_device_ids[i];
-                snprintf(labels[i], sizeof(labels[i]), "Controller %d (%016llX)", i + 1, device_id);
-                items[i] = labels[i];
-            }
-
-            int selected = g_selected_device_idx;
-            if (selected < 0 || selected >= g_device_count)
-                selected = 0;
-            ImGui::SetNextItemWidth(-1);
-            ImGui::BeginDisabled(g_worker_busy || g_device_count <= 1);
-            if (ImGui::Combo("##controller_select", &selected, items, g_device_count)) {
-                if (selected >= 0 && selected < g_device_count) {
-                    g_selected_device_idx = selected;
-                    g_selected_device_id = g_device_ids[selected];
-                    g_config_selected_device_id = g_selected_device_id;
-                    LoadSelectedProfile();
-                    SaveConfig(g_brightness, g_mode_idx, g_start_with_windows, g_minimize_to_tray, g_selected_device_id);
-                    SetStatus("Controller selected", COL_DIM);
-                }
-            }
-            ImGui::EndDisabled();
-        } else {
-            ImGui::TextColored(COL_DIM, "No controllers discovered");
-        }
-    }
-    ImGui::EndChild();
-    ImGui::Spacing();
-
-    ImGui::BeginChild("##bright_card", ImVec2(-1, 120), ImGuiChildFlags_Borders);
-    {
-        ImGui::PushFont(fontSub);
-        ImGui::TextColored(COL_DIM, "BRIGHTNESS");
-        ImGui::PopFont();
-
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 60);
-        float pct = (float)g_brightness / LED_BRIGHTNESS_MAX;
-        ImVec4 numCol = ImVec4(
-            0.063f + 0.094f * pct,
-            0.486f + (0.863f - 0.486f) * pct,
-            0.063f + 0.094f * pct,
-            1.0f
-        );
-        ImGui::PushFont(fontBig);
-        ImGui::TextColored(numCol, "%d", g_brightness);
-        ImGui::PopFont();
-
+        int ui_brightness = snap.brightness;
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::SliderInt("##brightness", &g_brightness, 0, LED_BRIGHTNESS_MAX, "", ImGuiSliderFlags_None)) {
+        if (ImGui::SliderInt("##brightness", &ui_brightness, LED_BRIGHTNESS_MIN, LED_BRIGHTNESS_MAX, "")) {
+            EnterCriticalSection(&g_state_cs);
+            g_brightness = ClampBrightness(ui_brightness);
+            LeaveCriticalSection(&g_state_cs);
+            g_redraw_frames = 3;
         }
         if (ImGui::IsItemDeactivatedAfterEdit()) {
-            ApplyLed();
+            PostApplyCommand();
         }
 
-        ImGui::TextColored(COL_DIM, "0");
-        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 20);
-        ImGui::TextColored(COL_DIM, "%d", LED_BRIGHTNESS_MAX);
+        ImGui::PushFont(fontSub);
+        ImGui::TextColored(p.text_muted, "0%%");
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 32.0f * s);
+        ImGui::TextColored(p.text_muted, "100%%");
+        ImGui::PopFont();
     }
     ImGui::EndChild();
     ImGui::Spacing();
 
-    ImGui::BeginChild("##mode_card", ImVec2(-1, 80), ImGuiChildFlags_Borders);
+    /* --- LED Mode Card (2x4 Responsive Grid) --- */
+    ImGui::BeginChild("##mode_card", ImVec2(-1, 128.0f * s), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoScrollbar);
     {
         ImGui::PushFont(fontSub);
-        ImGui::TextColored(COL_DIM, "LED MODE");
+        ImGui::TextColored(p.text_muted, "LED MODE");
         ImGui::PopFont();
         ImGui::Spacing();
 
+        const int cols = 4;
+        const float avail_w = ImGui::GetContentRegionAvail().x;
+        const float gap_x = ImGui::GetStyle().ItemSpacing.x;
+        const float btn_w = (avail_w - gap_x * (cols - 1)) / (float)cols;
+        const float btn_h = 34.0f * s;
+
         for (int i = 0; i < MODE_COUNT; i++) {
-            if (i > 0) ImGui::SameLine();
+            if (i % cols != 0)
+                ImGui::SameLine();
 
-            bool is_active = (i == g_mode_idx);
+            bool is_active = (i == snap.mode_idx);
             if (is_active) {
-                ImGui::PushStyleColor(ImGuiCol_Button,        COL_ACCENT);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered,  COL_ACCENT_H);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive,   COL_ACCENT_A);
-                ImGui::PushStyleColor(ImGuiCol_Text,           ImVec4(1,1,1,1));
+                ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
+                ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
+            } else {
+                ImGui::PushStyleColor(ImGuiCol_Button,        p.surface_bg);
+                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.surface_hover);
+                ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.surface_active);
+                ImGui::PushStyleColor(ImGuiCol_Text,          p.text);
             }
 
-            if (ImGui::Button(MODES[i].label)) {
+            if (ImGui::Button(MODES[i].label, ImVec2(btn_w, btn_h))) {
+                EnterCriticalSection(&g_state_cs);
                 g_mode_idx = i;
-                ApplyLed();
+                LeaveCriticalSection(&g_state_cs);
+                PostApplyCommand();
             }
 
-            if (is_active)
-                ImGui::PopStyleColor(4);
+            ImGui::PopStyleColor(4);
         }
     }
     ImGui::EndChild();
-
     ImGui::Spacing();
 
-    bool busy = g_worker_busy;
-    ImGui::BeginDisabled(busy);
+    /* --- Action Buttons + Status --- */
+    {
+        ImGui::BeginDisabled(snap.worker_busy);
 
-    ImGui::PushStyleColor(ImGuiCol_Button,       COL_ACCENT);
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, COL_ACCENT_H);
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  COL_ACCENT_A);
-    ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1,1,1,1));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(24, 12));
-    if (ImGui::Button(busy ? "Applying..." : "Apply"))
-        ApplyLed();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(4);
+        ImGui::PushStyleColor(ImGuiCol_Button,        p.accent);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, p.accent_hover);
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive,  p.accent_active);
+        ImGui::PushStyleColor(ImGuiCol_Text,          ImVec4(1, 1, 1, 1));
+        if (ImGui::Button(snap.worker_busy ? "Applying..." : "Apply", ImVec2(120.0f * s, 38.0f * s)))
+            PostApplyCommand();
+        ImGui::PopStyleColor(4);
 
-    ImGui::SameLine();
+        ImGui::SameLine();
 
-    ImGui::PushStyleColor(ImGuiCol_Button,       ImVec4(0.157f, 0.157f, 0.216f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.216f, 0.216f, 0.275f, 1.0f));
-    ImGui::PushStyleColor(ImGuiCol_ButtonActive,  ImVec4(0.255f, 0.255f, 0.314f, 1.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(16, 12));
-    if (ImGui::Button("Refresh"))
-        RefreshController();
-    ImGui::PopStyleVar();
-    ImGui::PopStyleColor(3);
+        if (ImGui::Button("Refresh", ImVec2(100.0f * s, 38.0f * s)))
+            PostRefreshCommand(false);
 
-    ImGui::EndDisabled();
+        ImGui::EndDisabled();
+    }
 
     ImGui::Spacing();
-    ImGui::TextColored(g_status_color, "%s", g_status);
+    {
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        ImVec2 dotPos = ImGui::GetCursorScreenPos();
+        dotPos.x += 5.0f * s;
+        dotPos.y += 9.0f * s;
+        ImVec4 sCol = StatusKindColor(snap.status_kind, p);
+        dl->AddCircleFilled(dotPos, 4.0f * s, ImGui::ColorConvertFloat4ToU32(sCol), 12);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + 14.0f * s);
+        ImGui::TextColored(sCol, "%s", snap.status);
+    }
 
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
 
-    if (ImGui::Checkbox("Start with Windows", &g_start_with_windows)) {
-        SetAutoStart(g_start_with_windows);
-        SaveConfig(g_brightness, g_mode_idx, g_start_with_windows, g_minimize_to_tray, g_selected_device_id);
+    /* --- Preferences Footer --- */
+    bool start_win = snap.start_with_windows;
+    if (ImGui::Checkbox("Start with Windows", &start_win)) {
+        SetAutoStart(start_win);
+        EnterCriticalSection(&g_state_cs);
+        g_start_with_windows = start_win;
+        SaveConfigLocked();
+        LeaveCriticalSection(&g_state_cs);
     }
-    ImGui::SameLine(0, 20);
-    if (ImGui::Checkbox("Minimize to tray", &g_minimize_to_tray)) {
-        SaveConfig(g_brightness, g_mode_idx, g_start_with_windows, g_minimize_to_tray, g_selected_device_id);
+
+    ImGui::SameLine(0, 24.0f * s);
+    bool min_tray = snap.minimize_to_tray;
+    if (ImGui::Checkbox("Minimize to tray", &min_tray)) {
+        EnterCriticalSection(&g_state_cs);
+        g_minimize_to_tray = min_tray;
+        SaveConfigLocked();
+        LeaveCriticalSection(&g_state_cs);
     }
 
     ImGui::End();
@@ -786,16 +1082,18 @@ static void CleanupDeviceD3D()
 {
     CleanupRenderTarget();
     if (g_pSwapChain)        { g_pSwapChain->Release();        g_pSwapChain = nullptr; }
-    if (g_pd3dDeviceContext)  { g_pd3dDeviceContext->Release();  g_pd3dDeviceContext = nullptr; }
-    if (g_pd3dDevice)         { g_pd3dDevice->Release();         g_pd3dDevice = nullptr; }
+    if (g_pd3dDeviceContext) { g_pd3dDeviceContext->Release(); g_pd3dDeviceContext = nullptr; }
+    if (g_pd3dDevice)        { g_pd3dDevice->Release();        g_pd3dDevice = nullptr; }
 }
 
 static void CreateRenderTarget()
 {
-    ID3D11Texture2D *pBack;
+    ID3D11Texture2D *pBack = nullptr;
     g_pSwapChain->GetBuffer(0, IID_PPV_ARGS(&pBack));
-    g_pd3dDevice->CreateRenderTargetView(pBack, nullptr, &g_mainRenderTargetView);
-    pBack->Release();
+    if (pBack) {
+        g_pd3dDevice->CreateRenderTargetView(pBack, nullptr, &g_mainRenderTargetView);
+        pBack->Release();
+    }
 }
 
 static void CleanupRenderTarget()
@@ -808,30 +1106,42 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     HANDLE hMutex = CreateMutexW(nullptr, TRUE, L"Global\\xbledctl_single_instance");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         HWND existing = FindWindowW(L"xbledctl", nullptr);
-        if (existing) {
+        if (existing)
             PostMessageW(existing, WM_COMMAND, ID_TRAY_SHOW, 0);
-        }
+        if (hMutex) CloseHandle(hMutex);
         return 0;
     }
 
-    bool start_minimized = (strstr(lpCmdLine, "--minimized") != nullptr);
+    bool start_minimized = (lpCmdLine && strstr(lpCmdLine, "--minimized") != nullptr);
 
+    InitializeCriticalSection(&g_state_cs);
     xbox_init(&g_ctrl);
-    g_status_color = COL_DIM;
+
+    InitConfigPath();
+    EnterCriticalSection(&g_state_cs);
+    LoadConfigLocked();
+    g_start_with_windows = IsAutoStartEnabled();
+    LeaveCriticalSection(&g_state_cs);
+
     g_worker_event = CreateEvent(nullptr, FALSE, FALSE, nullptr);
     g_worker_thread = CreateThread(nullptr, 0, WorkerThread, nullptr, 0, nullptr);
 
-    InitConfigPath();
-    LoadConfig(&g_brightness, &g_mode_idx, &g_start_with_windows, &g_minimize_to_tray, &g_config_selected_device_id);
-    g_default_brightness = g_brightness;
-    g_default_mode_idx = g_mode_idx;
+    g_hIconBig = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+    g_hIconSmall = (HICON)LoadImageW(hInstance, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
 
-    WNDCLASSEXW wc = { sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance,
-        nullptr, nullptr, nullptr, nullptr, L"xbledctl", nullptr };
+    g_msg_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+
+    WNDCLASSEXW wc = {
+        sizeof(wc), CS_CLASSDC, WndProc, 0L, 0L, hInstance,
+        g_hIconBig, nullptr, nullptr, nullptr, L"xbledctl", g_hIconSmall
+    };
     RegisterClassExW(&wc);
 
-    RECT wr = { 0, 0, 520, 500 };
+    /* Create window at logical size, then scale to monitor DPI */
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    RECT wr = { 0, 0, 560, 560 };
     AdjustWindowRect(&wr, style, FALSE);
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Xbox LED Control",
@@ -839,9 +1149,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
         wr.right - wr.left, wr.bottom - wr.top,
         nullptr, nullptr, hInstance, nullptr);
 
+    UINT dpi = GetDpiForWindow(g_hwnd);
+    g_dpi_scale = (dpi > 0) ? ((float)dpi / 96.0f) : 1.0f;
+    if (fabsf(g_dpi_scale - 1.0f) > 0.01f) {
+        RECT scaled_wr = { 0, 0, (LONG)lroundf(560.0f * g_dpi_scale), (LONG)lroundf(560.0f * g_dpi_scale) };
+        AdjustWindowRectExForDpi(&scaled_wr, style, FALSE, 0, dpi);
+        SetWindowPos(g_hwnd, nullptr, 0, 0,
+            scaled_wr.right - scaled_wr.left, scaled_wr.bottom - scaled_wr.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+
     if (!CreateDeviceD3D(g_hwnd)) {
         CleanupDeviceD3D();
+        DestroyWindow(g_hwnd);
         UnregisterClassW(wc.lpszClassName, hInstance);
+        DeleteCriticalSection(&g_state_cs);
         return 1;
     }
 
@@ -852,6 +1174,19 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
 
     AddTrayIcon(g_hwnd);
 
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO &io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+
+    ApplyCurrentTheme(g_hwnd);
+
+    ImGui_ImplWin32_Init(g_hwnd);
+    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
+
+    ImFont *fontDefault = nullptr, *fontTitle = nullptr, *fontSub = nullptr, *fontBig = nullptr;
+    LoadFontsForDpi(io, g_dpi_scale, &fontDefault, &fontTitle, &fontSub, &fontBig);
+
     if (start_minimized) {
         MinimizeToTray(g_hwnd);
     } else {
@@ -859,30 +1194,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
         UpdateWindow(g_hwnd);
     }
 
-    IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
-    ImGuiIO &io = ImGui::GetIO();
-    io.IniFilename = nullptr;
-
-    ApplyXboxTheme();
-
-    ImGui_ImplWin32_Init(g_hwnd);
-    ImGui_ImplDX11_Init(g_pd3dDevice, g_pd3dDeviceContext);
-
-    ImFont *fontDefault = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f);
-    ImFont *fontTitle   = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 28.0f);
-    ImFont *fontSub     = io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeuib.ttf", 14.0f);
-    ImFont *fontBig     = fontTitle;
-    if (!fontDefault) fontDefault = io.Fonts->AddFontDefault();
-    if (!fontTitle)   fontTitle   = fontDefault;
-    if (!fontSub)     fontSub     = fontDefault;
-    fontBig = fontTitle;
-
-    TryAutoApply();
-
-    g_start_with_windows = IsAutoStartEnabled();
-
-    const float clear[4] = { 0.071f, 0.071f, 0.094f, 1.0f };
+    PostRefreshCommand(true);
 
     bool done = false;
     while (!done) {
@@ -907,11 +1219,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
             g_device_change_tick = GetTickCount();
         }
 
-        if (g_device_change_pending
-            && (GetTickCount() - g_device_change_tick) >= 1000
-            && !g_worker_busy) {
-            g_device_change_pending = false;
-            TryAutoApply();
+        if (g_device_change_pending && (GetTickCount() - g_device_change_tick) >= 1000) {
+            EnterCriticalSection(&g_state_cs);
+            bool busy = g_worker_busy;
+            LeaveCriticalSection(&g_state_cs);
+            if (!busy) {
+                g_device_change_pending = false;
+                PostRefreshCommand(true);
+            }
         }
 
         if (g_minimized_to_tray)
@@ -943,6 +1258,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
         ImGui::PopFont();
 
         ImGui::Render();
+        const float clear[4] = {
+            g_palette.window_bg.x,
+            g_palette.window_bg.y,
+            g_palette.window_bg.z,
+            1.0f
+        };
         g_pd3dDeviceContext->OMSetRenderTargets(1, &g_mainRenderTargetView, nullptr);
         g_pd3dDeviceContext->ClearRenderTargetView(g_mainRenderTargetView, clear);
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
@@ -952,10 +1273,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
         g_redraw_frames--;
     }
 
-    TerminateThread(g_worker_thread, 0);
+    /* Clean worker thread shutdown */
+    EnterCriticalSection(&g_state_cs);
+    g_worker_exit = true;
+    LeaveCriticalSection(&g_state_cs);
+    SetEvent(g_worker_event);
+    WaitForSingleObject(g_worker_thread, 3000);
     CloseHandle(g_worker_thread);
     CloseHandle(g_worker_event);
     xbox_cleanup(&g_ctrl);
+    DeleteCriticalSection(&g_state_cs);
 
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
@@ -963,8 +1290,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     CleanupDeviceD3D();
     DestroyWindow(g_hwnd);
     UnregisterClassW(wc.lpszClassName, hInstance);
-    ReleaseMutex(hMutex);
-    CloseHandle(hMutex);
+    if (g_hIconBig)   DestroyIcon(g_hIconBig);
+    if (g_hIconSmall) DestroyIcon(g_hIconSmall);
+    if (hMutex) {
+        ReleaseMutex(hMutex);
+        CloseHandle(hMutex);
+    }
 
     return 0;
 }

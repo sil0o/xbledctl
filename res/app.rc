@@ -1,5 +1,7 @@
 #include <windows.h>
 
+101 ICON "../assets/xbox.ico"
+
 /* Version info */
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION    1,0,0,0

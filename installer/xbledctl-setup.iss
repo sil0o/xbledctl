@@ -18,6 +18,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 ArchitecturesAllowed=x64compatible
 UninstallDisplayName=Xbox LED Control
 MinVersion=10.0
+SetupIconFile=..\assets\xbox.ico
+UninstallDisplayIcon={app}\xbledctl.exe
 
 [Files]
 ; Application
