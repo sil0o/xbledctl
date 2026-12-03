@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `392a64a` — Locked Gunfire Baseline & Separate Saved Sensitivities
+
+- **Commit:** `392a64a`
+- **Modified Files:**
+  - `src/audio_reactive.h`, `src/main.cpp`
+- **Behavior:**
+  - Locked the background-noise baseline while your trigger/button is held (plus a 550ms cooldown after release) so gunshot echoes between shots never push the threshold up mid-magazine.
+  - Tuned the **Trigger / Button** sensitivity curve so every shot triggers reliably while keeping reload clicks below the gate.
+  - Stored separate **Trigger / Button** and **Music (Bass)** sensitivity values in settings while keeping a single **Sensitivity** slider that automatically swaps to the active mode's saved value.
+
+---
+
 ## `4e73dd4` — Trigger + Audio Gating (Ignores Reloads & Empty Mag)
 
 - **Commit:** `4e73dd4`
