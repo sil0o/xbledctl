@@ -1160,7 +1160,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
 
     /* Create window at logical size, then scale to monitor DPI */
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, 540, 480 };
+    RECT wr = { 0, 0, 540, 506 };
     AdjustWindowRect(&wr, style, FALSE);
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Xbox LED Control",
@@ -1171,7 +1171,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     UINT dpi = GetDpiForWindow(g_hwnd);
     g_dpi_scale = (dpi > 0) ? ((float)dpi / 96.0f) : 1.0f;
     if (fabsf(g_dpi_scale - 1.0f) > 0.01f) {
-        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(480.0f * g_dpi_scale) };
+        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(506.0f * g_dpi_scale) };
         AdjustWindowRectExForDpi(&scaled_wr, style, FALSE, 0, dpi);
         SetWindowPos(g_hwnd, nullptr, 0, 0,
             scaled_wr.right - scaled_wr.left, scaled_wr.bottom - scaled_wr.top,
