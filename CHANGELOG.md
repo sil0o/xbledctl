@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `f4e6f87` — UI Layout Polish, No-Scroll Panels & Control Sizing
+
+- **Commit:** `f4e6f87`
+- **Modified Files:**
+  - `src/gui_theme.h`, `src/main.cpp`
+- **Behavior:**
+  - Removed the redundant "Xbox LED Control" heading inside the window.
+  - Moved the connection indicator and controller status messages together to the top-left of the window, across from the theme switcher.
+  - Increased section heading font size (`CONTROLLER`, `BRIGHTNESS`, `LED MODE`) and made the `0%` / `100%` slider labels regular readable size.
+  - Slimmed down the brightness slider and footer checkboxes so they look proportional rather than oversized.
+  - Disabled scrolling on the main window and all inner panels, and adjusted the window height so everything fits cleanly without scrollbars.
+
+---
+
 ## `f67fa19` — UI Redesign, Theme System, Custom Icon & Reliability Fixes
 
 - **Commit:** `f67fa19`
