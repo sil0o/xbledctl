@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `41ba005` — Gunshot Energy & Bass Check (Rejects Reload Clicks)
+
+- **Commit:** `41ba005`
+- **Modified Files:**
+  - `src/audio_reactive.h`
+- **Behavior:**
+  - Updated **Trigger / Button** sound detection to require both real acoustic loudness and low-end punch, plus a stronger low-sensitivity gate, so thin metallic reload clicks are ignored even if **RT** is pressed.
+
+---
+
 ## `392a64a` — Locked Gunfire Baseline & Separate Saved Sensitivities
 
 - **Commit:** `392a64a`
