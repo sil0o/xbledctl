@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `d58404b` — Sound Sensitivity Slider, Noise Gate & Sub-Step Fade Blending
+
+- **Commit:** `d58404b`
+- **Modified Files:**
+  - `src/i18n.h`, `src/audio_reactive.h`, `src/main.cpp`
+- **Behavior:**
+  - Added a **Sensitivity** slider (0–100%, saved in settings) inside the **LED Mode** card for **Sound Reactive** mode, along with a noise gate so quiet wind and ambient audio are ignored while sharp peaks like gunfire trigger cleanly.
+  - Added sub-step brightness blending across the controller's 48 hardware steps at ~60 updates per second to smooth out **Fade Slow**, **Fade Fast**, and **Fade In**.
+
+---
+
 ## `e6593e0` — Sound Reactive Mode, French Translation, Smooth Fades & Layout Refinements
 
 - **Commit:** `e6593e0`
