@@ -40,6 +40,8 @@ struct LangStrings {
     const char *reactive_sfx_tip;
     const char *reactive_music;
     const char *reactive_music_tip;
+    const char *trigger_input_label;
+    const char *trigger_inputs[8];
     const char *sensitivity;
     const char *modes[8];
     const char *start_with_windows;
@@ -85,10 +87,21 @@ static inline const LangStrings *GetLangStrings(int lang)
         "Refresh",
         "BRIGHTNESS",
         "LED MODE",
-        "Gunfire / SFX",
-        "Instant flash on loud spikes (e.g. gunshots), capped at your brightness",
+        "Trigger / Button",
+        "Flashes when you press or hold the chosen trigger/button (100% anti-cheat safe)",
         "Music (Bass)",
         "Pulses to bass & kick drums, capped at your brightness",
+        "Input",
+        {
+            "Right Trigger (RT)",
+            "Left Trigger (LT)",
+            "Right Bumper (RB)",
+            "Left Bumper (LB)",
+            "A Button",
+            "B Button",
+            "X Button",
+            "Y Button"
+        },
         "Sensitivity",
         {
             "Off",
@@ -121,7 +134,7 @@ static inline const LangStrings *GetLangStrings(int lang)
         "LED set to %s (%d%%)",
         "Failed to update LED - try Refresh",
         "Controller selected",
-        "Gunfire / SFX active (max %d%%)",
+        "Trigger / Button active (max %d%%)",
         "Music (Bass) active (max %d%%)"
     };
 
@@ -134,10 +147,21 @@ static inline const LangStrings *GetLangStrings(int lang)
         "Actualiser",
         "LUMINOSIT\xc3\x89",
         "MODE LED",
-        "Tirs / Effets",
-        "Flash instantan\xc3\xa9" " sur les pics sonores (ex: tirs), limit\xc3\xa9" " par la luminosit\xc3\xa9",
+        "G\xc3\xa2" "chette / Bouton",
+        "Clignote quand vous appuyez sur la g\xc3\xa2" "chette ou le bouton choisi (100% s\xc3\xbbr)",
         "Musique (Basses)",
         "Pulse au rythme des basses et percussions, limit\xc3\xa9" " par la luminosit\xc3\xa9",
+        "Touche",
+        {
+            "G\xc3\xa2" "chette droite (RT)",
+            "G\xc3\xa2" "chette gauche (LT)",
+            "Bumper droit (RB)",
+            "Bumper gauche (LB)",
+            "Bouton A",
+            "Bouton B",
+            "Bouton X",
+            "Bouton Y"
+        },
         "Sensibilit\xc3\xa9",
         {
             "\xc3\x89" "teint",
@@ -170,7 +194,7 @@ static inline const LangStrings *GetLangStrings(int lang)
         "LED : %s (%d%%)",
         "\xc3\x89" "chec de mise \xc3\xa0" " jour - actualisez",
         "Manette s\xc3\xa9" "lectionn\xc3\xa9" "e",
-        "Tirs / Effets actif (max %d%%)",
+        "G\xc3\xa2" "chette / Bouton actif (max %d%%)",
         "Musique (Basses) actif (max %d%%)"
     };
 
