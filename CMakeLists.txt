@@ -31,6 +31,7 @@ target_link_libraries(xbledctl PRIVATE
     d3dcompiler
     dxgi
     dwmapi
+    ole32
 )
 
 set_target_properties(xbledctl PROPERTIES
