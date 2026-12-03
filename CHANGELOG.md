@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `0d59325` — Configurable Trigger / Button Reactive Mode
+
+- **Commit:** `0d59325`
+- **Modified Files:**
+  - `src/trigger_reactive.h`, `src/i18n.h`, `src/main.cpp`
+- **Behavior:**
+  - Replaced audio-only Gunfire detection with an anti-cheat-safe **Trigger / Button** mode that reads your Xbox controller input directly through Windows.
+  - Added a configurable **Input** dropdown (**Right Trigger**, **Left Trigger**, **RB**, **LB**, **A**, **B**, **X**, **Y**) saved in settings.
+  - Tapping flashes once immediately; holding pulses rapidly in a muzzle-flash rhythm tuned by **Sensitivity**, completely ignoring reloading, wind, and footsteps.
+  - Updated English and French translations for all new controls and status messages.
+
+---
+
 ## `7f6cdf5` — Rapid-Fire Gunfire Fix & Crisp SFX Decay
 
 - **Commit:** `7f6cdf5`
