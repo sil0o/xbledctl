@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `7f6cdf5` — Rapid-Fire Gunfire Fix & Crisp SFX Decay
+
+- **Commit:** `7f6cdf5`
+- **Modified Files:**
+  - `src/audio_reactive.h`
+- **Behavior:**
+  - Prevented loud bursts above the trigger threshold from raising the background noise baseline, so consecutive/rapid gunshots keep registering every shot cleanly while quiet wind and footsteps continue to be filtered out.
+  - Sharpened the flash decay in **Gunfire / SFX** mode so rapid shots stay visibly distinct.
+
+---
+
 ## `2908255` — Music (Bass) Mode, Instant-Flash SFX & Low-Latency Audio
 
 - **Commit:** `2908255`
