@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `8259165` — Smooth Slider, Software Fade Modes & Cleaner Header
+
+- **Commit:** `8259165`
+- **Modified Files:**
+  - `src/main.cpp`
+- **Behavior:**
+  - Removed the redundant **Apply** button from the top-right, keeping only **Refresh**.
+  - Switched the brightness slider to a smooth 0–100% scale so it moves 1% at a time without jumping.
+  - Made the green percentage readout smaller and vertically centered it with the glowing green LED preview circle.
+  - Replaced the non-working hardware fade commands with smooth software-driven animations for **Fade Slow** (gentle breathing), **Fade Fast** (quick breathing), and **Fade In** (smooth ramp-up to your target brightness).
+  - Reduced the bottom window padding by 5 pixels.
+
+---
+
 ## `5576d6b` — Balanced Bottom Window Padding
 
 - **Commit:** `5576d6b`
