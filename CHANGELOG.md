@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `2908255` — Music (Bass) Mode, Instant-Flash SFX & Low-Latency Audio
+
+- **Commit:** `2908255`
+- **Modified Files:**
+  - `src/i18n.h`, `src/audio_reactive.h`, `src/main.cpp`
+- **Behavior:**
+  - Updated **Gunfire / SFX** mode to snap instantly to peak brightness with zero fade-in, and tightened the audio buffer and polling loop for near-instant shot response.
+  - Added **Music (Bass)** mode with a ~150 Hz low-pass filter to isolate kick drums and basslines so the LED pulses to music beats (e.g. rap/EDM), capped at your brightness slider and tuned by the **Sensitivity** slider.
+  - Added side-by-side **Gunfire / SFX** and **Music (Bass)** toggles in the **LED Mode** card with English and French translations.
+
+---
+
 ## `d58404b` — Sound Sensitivity Slider, Noise Gate & Sub-Step Fade Blending
 
 - **Commit:** `d58404b`
