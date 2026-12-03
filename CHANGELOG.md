@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `5576d6b` — Balanced Bottom Window Padding
+
+- **Commit:** `5576d6b`
+- **Modified Files:**
+  - `src/main.cpp`
+- **Behavior:**
+  - Increased the window height by 26 pixels (before scaling) so the bottom checkboxes and theme cycle button have clean, balanced breathing room above the bottom window border.
+
+---
+
 ## `af9b95d` — Top-Right Action Buttons, Cycling Theme Icon Button & Bottom Padding
 
 - **Commit:** `af9b95d`
