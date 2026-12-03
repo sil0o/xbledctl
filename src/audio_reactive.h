@@ -102,10 +102,14 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
 }
 
 /* Samples current loopback audio and returns a 0.0..1.0 transient pulse level */
-static inline float AudioReactiveSample(AudioReactiveMonitor *m)
+static inline float AudioReactiveSample(AudioReactiveMonitor *m, int sensitivity_pct)
 {
     if (!m->initialized && !AudioReactiveInit(m))
         return 0.0f;
+
+    if (sensitivity_pct < 0) sensitivity_pct = 0;
+    if (sensitivity_pct > 100) sensitivity_pct = 100;
+    float sens = (float)sensitivity_pct / 100.0f;
 
     float frame_peak = 0.0f;
     float energy_sum = 0.0f;
@@ -160,27 +164,35 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m)
     float rms = (sample_count > 0) ? sqrtf(energy_sum / (float)sample_count) : 0.0f;
     float signal = 0.65f * frame_peak + 0.35f * rms;
 
-    /* Adapt noise floor slowly upward/downward so steady ambience doesn't stay lit */
+    /* Adapt noise floor slowly so steady ambience/wind stays ignored */
     if (signal > m->noise_floor)
-        m->noise_floor = m->noise_floor * 0.96f + signal * 0.04f;
+        m->noise_floor = m->noise_floor * 0.97f + signal * 0.03f;
     else
-        m->noise_floor = m->noise_floor * 0.90f + signal * 0.10f;
-    if (m->noise_floor < 0.008f)
-        m->noise_floor = 0.008f;
+        m->noise_floor = m->noise_floor * 0.92f + signal * 0.08f;
+    if (m->noise_floor < 0.01f)
+        m->noise_floor = 0.01f;
 
-    /* Transient spike above the baseline */
-    float punch = (signal - m->noise_floor * 1.15f);
+    /* Sensitivity-controlled noise gate + transient threshold */
+    float min_gate = 0.14f - sens * 0.125f;
+    float ratio_mult = 3.2f - sens * 2.0f;
+    float thresh = m->noise_floor * ratio_mult;
+    if (min_gate > thresh)
+        thresh = min_gate;
+
+    float punch = signal - thresh;
     float target = 0.0f;
     if (punch > 0.0f) {
-        target = punch / (m->noise_floor * 1.6f + 0.08f);
+        float span = 0.28f - sens * 0.20f;
+        if (span < 0.04f) span = 0.04f;
+        target = punch / span;
         if (target > 1.0f) target = 1.0f;
     }
 
     /* Fast attack, snappy decay */
     if (target > m->envelope)
-        m->envelope = m->envelope * 0.25f + target * 0.75f;
+        m->envelope = m->envelope * 0.20f + target * 0.80f;
     else
-        m->envelope = m->envelope * 0.76f + target * 0.24f;
+        m->envelope = m->envelope * 0.72f + target * 0.28f;
 
     if (m->envelope < 0.02f)
         m->envelope = 0.0f;

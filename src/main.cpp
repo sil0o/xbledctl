@@ -82,6 +82,7 @@ static int               g_default_mode_idx = 1;
 static int               g_brightness = 43; /* 0..100 percentage */
 static int               g_mode_idx = 1;
 static bool              g_sound_reactive = false;
+static int               g_sound_sensitivity = 50; /* 0..100 */
 static StatusMsgId       g_status_id = MSG_PLUG_USB;
 static int               g_status_arg1 = 0;
 static int               g_status_arg2 = 0;
@@ -128,6 +129,7 @@ struct UiSnapshot {
     int         brightness;
     int         mode_idx;
     bool        sound_reactive;
+    int         sound_sensitivity;
     bool        controller_present;
     bool        worker_busy;
     StatusMsgId status_id;
@@ -245,6 +247,7 @@ static void SaveConfigLocked()
     fprintf(f, "brightness_pct=%d\n", ClampBrightness(g_brightness));
     fprintf(f, "mode=%d\n", ClampModeIdx(g_mode_idx));
     fprintf(f, "sound_reactive=%d\n", g_sound_reactive ? 1 : 0);
+    fprintf(f, "sound_sensitivity=%d\n", ClampBrightness(g_sound_sensitivity));
     fprintf(f, "start_with_windows=%d\n", g_start_with_windows ? 1 : 0);
     fprintf(f, "minimize_to_tray=%d\n", g_minimize_to_tray ? 1 : 0);
     fprintf(f, "theme=%d\n", ClampThemeMode(g_theme_mode));
@@ -266,6 +269,7 @@ static void LoadConfigLocked()
     g_brightness = HardwareToPctBrightness(LED_BRIGHTNESS_DEFAULT);
     g_mode_idx = 1;
     g_sound_reactive = false;
+    g_sound_sensitivity = 50;
     g_start_with_windows = true;
     g_minimize_to_tray = true;
     g_theme_mode = THEME_SYSTEM;
@@ -291,6 +295,8 @@ static void LoadConfigLocked()
             g_mode_idx = ClampModeIdx(val);
         else if (sscanf_s(line, "sound_reactive=%d", &val) == 1)
             g_sound_reactive = (val != 0);
+        else if (sscanf_s(line, "sound_sensitivity=%d", &val) == 1)
+            g_sound_sensitivity = ClampBrightness(val);
         else if (sscanf_s(line, "start_with_windows=%d", &val) == 1)
             g_start_with_windows = (val != 0);
         else if (sscanf_s(line, "minimize_to_tray=%d", &val) == 1)
@@ -508,6 +514,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
     int anim_mode_idx = 1;
     int anim_target_hw = 0;
     int anim_last_hw = -1;
+    float anim_dither_err = 0.0f;
     ULONGLONG anim_start_tick = 0;
 
     auto stop_anim = [&](bool shutdown_audio) {
@@ -516,6 +523,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
             anim_active = false;
             anim_is_audio = false;
             anim_last_hw = -1;
+            anim_dither_err = 0.0f;
         }
         if (shutdown_audio) {
             AudioReactiveShutdown(&audio);
@@ -531,7 +539,11 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
             bool finished_ramp = false;
 
             if (anim_is_audio) {
-                float pulse = AudioReactiveSample(&audio);
+                EnterCriticalSection(&g_state_cs);
+                int sens = g_sound_sensitivity;
+                LeaveCriticalSection(&g_state_cs);
+
+                float pulse = AudioReactiveSample(&audio, sens);
                 float curved = powf(pulse, 1.35f);
                 step_hw = (int)lroundf((float)anim_target_hw * curved);
                 if (step_hw > anim_target_hw)
@@ -554,13 +566,27 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                     factor = u * u * (3.0f - 2.0f * u);
                 }
 
-                /* Gamma-corrected perceptual curve for smooth low-end transitions */
-                float perceptual = powf(factor, 2.0f);
+                /* Gamma-corrected curve + sub-step error-diffusion dithering */
+                float perceptual = powf(factor, 1.8f);
+                float exact_hw = 0.0f;
                 if (anim_mode_idx == 7) {
-                    step_hw = (int)lroundf((float)anim_target_hw * perceptual);
+                    exact_hw = (float)anim_target_hw * perceptual;
                 } else {
                     int min_hw = (anim_target_hw >= 2) ? 1 : 0;
-                    step_hw = min_hw + (int)lroundf((float)(anim_target_hw - min_hw) * perceptual);
+                    exact_hw = (float)min_hw + (float)(anim_target_hw - min_hw) * perceptual;
+                }
+
+                if (finished_ramp) {
+                    step_hw = anim_target_hw;
+                    anim_dither_err = 0.0f;
+                } else {
+                    float val = exact_hw + anim_dither_err;
+                    step_hw = (int)floorf(val + 0.5f);
+                    if (step_hw < 0) step_hw = 0;
+                    if (step_hw > anim_target_hw) step_hw = anim_target_hw;
+                    anim_dither_err = val - (float)step_hw;
+                    if (anim_dither_err > 1.0f) anim_dither_err = 1.0f;
+                    if (anim_dither_err < -1.0f) anim_dither_err = -1.0f;
                 }
             }
 
@@ -1035,6 +1061,7 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     snap.brightness = g_brightness;
     snap.mode_idx = g_mode_idx;
     snap.sound_reactive = g_sound_reactive;
+    snap.sound_sensitivity = g_sound_sensitivity;
     snap.controller_present = g_controller_present;
     snap.worker_busy = g_worker_busy;
     snap.status_id = g_status_id;
@@ -1215,8 +1242,8 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
     ImGui::EndChild();
     ImGui::Spacing();
 
-    /* --- LED Mode Card (with Sound Reactive radio toggle) --- */
-    ImGui::BeginChild("##mode_card", ImVec2(-1, 134.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
+    /* --- LED Mode Card (with Sound Reactive radio toggle & Sensitivity) --- */
+    ImGui::BeginChild("##mode_card", ImVec2(-1, 166.0f * s), ImGuiChildFlags_Borders, no_scroll_flags);
     {
         float cardW = ImGui::GetWindowWidth();
         float rightPad = ImGui::GetStyle().WindowPadding.x;
@@ -1275,6 +1302,31 @@ static void RenderGui(ImFont *fontSub, ImFont *fontBig)
 
             ImGui::PopStyleColor(4);
         }
+        ImGui::EndDisabled();
+
+        ImGui::Spacing();
+
+        /* Sound Sensitivity Slider (active when Sound Reactive is enabled) */
+        ImGui::BeginDisabled(!snap.sound_reactive);
+        ImGui::TextColored(p.text_muted, "%s", L->sensitivity);
+        ImGui::SameLine();
+        int ui_sens = ClampBrightness(snap.sound_sensitivity);
+        float sens_pct_w = ImGui::CalcTextSize("100%").x + 6.0f * s;
+        float slider_w = ImGui::GetContentRegionAvail().x - sens_pct_w - 6.0f * s;
+        ImGui::SetNextItemWidth(slider_w);
+        if (ImGui::SliderInt("##sound_sensitivity", &ui_sens, 0, 100, "")) {
+            EnterCriticalSection(&g_state_cs);
+            g_sound_sensitivity = ClampBrightness(ui_sens);
+            LeaveCriticalSection(&g_state_cs);
+            g_redraw_frames = 3;
+        }
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            EnterCriticalSection(&g_state_cs);
+            SaveConfigLocked();
+            LeaveCriticalSection(&g_state_cs);
+        }
+        ImGui::SameLine();
+        ImGui::TextColored(snap.sound_reactive ? p.text : p.text_muted, "%d%%", ui_sens);
         ImGui::EndDisabled();
     }
     ImGui::EndChild();
@@ -1430,7 +1482,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     RegisterClassExW(&wc);
 
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT wr = { 0, 0, 540, 456 };
+    RECT wr = { 0, 0, 540, 488 };
     AdjustWindowRect(&wr, style, FALSE);
 
     g_hwnd = CreateWindowExW(0, wc.lpszClassName, L"Xbox LED Control",
@@ -1441,7 +1493,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR lpCmdLine, int)
     UINT dpi = GetDpiForWindow(g_hwnd);
     g_dpi_scale = (dpi > 0) ? ((float)dpi / 96.0f) : 1.0f;
     if (fabsf(g_dpi_scale - 1.0f) > 0.01f) {
-        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(456.0f * g_dpi_scale) };
+        RECT scaled_wr = { 0, 0, (LONG)lroundf(540.0f * g_dpi_scale), (LONG)lroundf(488.0f * g_dpi_scale) };
         AdjustWindowRectExForDpi(&scaled_wr, style, FALSE, 0, dpi);
         SetWindowPos(g_hwnd, nullptr, 0, 0,
             scaled_wr.right - scaled_wr.left, scaled_wr.bottom - scaled_wr.top,

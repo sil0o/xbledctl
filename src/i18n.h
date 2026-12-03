@@ -37,6 +37,7 @@ struct LangStrings {
     const char *section_led_mode;
     const char *sound_reactive;
     const char *sound_reactive_tip;
+    const char *sensitivity;
     const char *modes[8];
     const char *start_with_windows;
     const char *minimize_to_tray;
@@ -82,6 +83,7 @@ static inline const LangStrings *GetLangStrings(int lang)
         "LED MODE",
         "Sound Reactive",
         "Pulses the LED with game audio (e.g. gunfire), capped at your brightness",
+        "Sensitivity",
         {
             "Off",
             "Steady",
@@ -127,6 +129,7 @@ static inline const LangStrings *GetLangStrings(int lang)
         "MODE LED",
         "R\xc3\xa9" "actif au son",
         "Fait pulser la LED selon le son du jeu (ex: tirs), limit\xc3\xa9" " par la luminosit\xc3\xa9",
+        "Sensibilit\xc3\xa9",
         {
             "\xc3\x89" "teint",
             "Fixe",
