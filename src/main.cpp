@@ -538,6 +538,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
     int anim_target_hw = 0;
     int anim_last_hw = -1;
     float anim_dither_err = 0.0f;
+    float anim_sfx_env = 0.0f;
     ULONGLONG anim_start_tick = 0;
 
     auto stop_anim = [&](bool shutdown_reactive) {
@@ -547,6 +548,7 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
             anim_reactive_mode = REACTIVE_OFF;
             anim_last_hw = -1;
             anim_dither_err = 0.0f;
+            anim_sfx_env = 0.0f;
         }
         if (shutdown_reactive) {
             AudioReactiveShutdown(&audio);
@@ -569,8 +571,17 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
                 int slot = g_selected_device_idx;
                 LeaveCriticalSection(&g_state_cs);
 
-                float pulse = TriggerReactiveSample(&trig, slot, trig_in, sens);
-                step_hw = (int)lroundf((float)anim_target_hw * pulse);
+                /* Always sample audio so noise floor adapts continuously; gate flash by trigger press */
+                float audio_pulse = AudioReactiveSample(&audio, REACTIVE_SFX, sens);
+                bool pressed = IsTriggerActive(&trig, slot, trig_in, sens);
+                if (pressed && audio_pulse > anim_sfx_env)
+                    anim_sfx_env = audio_pulse;
+                else
+                    anim_sfx_env *= 0.76f;
+                if (anim_sfx_env < 0.02f)
+                    anim_sfx_env = 0.0f;
+
+                step_hw = (int)lroundf((float)anim_target_hw * anim_sfx_env);
                 if (step_hw > anim_target_hw)
                     step_hw = anim_target_hw;
             } else if (anim_reactive_mode == REACTIVE_MUSIC) {

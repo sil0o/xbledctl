@@ -72,51 +72,28 @@ static inline bool IsTriggerInputPressed(const XINPUT_GAMEPAD &gp, int input_typ
     }
 }
 
-static inline float TriggerReactiveSample(TriggerReactiveMonitor *m, int preferred_slot, int input_type, int sensitivity_pct)
+static inline bool IsTriggerActive(TriggerReactiveMonitor *m, int preferred_slot, int input_type, int sensitivity_pct)
 {
     if (!m->loaded)
         TriggerReactiveInit(m);
     if (!m->pXInputGetState)
-        return 0.0f;
+        return false;
 
     if (sensitivity_pct < 0) sensitivity_pct = 0;
     if (sensitivity_pct > 100) sensitivity_pct = 100;
 
-    bool pressed = false;
     XINPUT_STATE st = {};
     if (preferred_slot >= 0 && preferred_slot < 4 && m->pXInputGetState((DWORD)preferred_slot, &st) == ERROR_SUCCESS) {
-        pressed = IsTriggerInputPressed(st.Gamepad, input_type, sensitivity_pct);
-    } else {
-        for (DWORD i = 0; i < 4; i++) {
-            if (m->pXInputGetState(i, &st) == ERROR_SUCCESS) {
-                if (IsTriggerInputPressed(st.Gamepad, input_type, sensitivity_pct)) {
-                    pressed = true;
-                    break;
-                }
-            }
-        }
+        return IsTriggerInputPressed(st.Gamepad, input_type, sensitivity_pct);
     }
 
-    ULONGLONG now = GetTickCount64();
-    if (pressed) {
-        /* Rapid-fire pulse period: 160ms (slow) down to 64ms (fast) */
-        ULONGLONG period_ms = (ULONGLONG)(160 - (sensitivity_pct * 96) / 100);
-        if (!m->was_pressed || (now - m->pulse_tick) >= period_ms) {
-            m->envelope = 1.0f;
-            m->pulse_tick = now;
-        } else {
-            m->envelope *= 0.80f;
-            if (m->envelope < 0.15f)
-                m->envelope = 0.15f;
+    for (DWORD i = 0; i < 4; i++) {
+        if (m->pXInputGetState(i, &st) == ERROR_SUCCESS) {
+            if (IsTriggerInputPressed(st.Gamepad, input_type, sensitivity_pct))
+                return true;
         }
-    } else {
-        m->envelope *= 0.78f;
-        if (m->envelope < 0.02f)
-            m->envelope = 0.0f;
     }
-
-    m->was_pressed = pressed;
-    return m->envelope;
+    return false;
 }
 
 #endif /* TRIGGER_REACTIVE_H */
