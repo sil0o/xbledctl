@@ -30,6 +30,7 @@ struct AudioReactiveMonitor {
     float                noise_floor = 0.01f;
     float                bass_floor  = 0.01f;
     float                lp_state    = 0.0f;
+    float                lp_state2   = 0.0f;
     float                lp_alpha    = 0.02f;
     float                envelope    = 0.0f;
     ULONGLONG            last_trigger_tick = 0;
@@ -87,9 +88,9 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
             m->is_float = true;
     }
 
-    /* 150 Hz 1st-order low-pass coefficient for Bass/Music mode */
+    /* 110 Hz 2-stage low-pass coefficient (-12 dB/oct) for clean Bass/Kick isolation */
     const float dt = 1.0f / (float)m->sample_rate;
-    const float rc = 1.0f / (6.2831853f * 150.0f);
+    const float rc = 1.0f / (6.2831853f * 110.0f);
     m->lp_alpha = dt / (rc + dt);
 
     /* 10ms loopback buffer for minimal latency */
@@ -115,6 +116,7 @@ static inline bool AudioReactiveInit(AudioReactiveMonitor *m)
     m->noise_floor = 0.015f;
     m->bass_floor = 0.012f;
     m->lp_state = 0.0f;
+    m->lp_state2 = 0.0f;
     m->envelope = 0.0f;
     m->last_trigger_tick = 0;
     m->initialized = true;
@@ -178,9 +180,10 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
                     full_sq += mono * mono;
 
                     m->lp_state += alpha * (mono - m->lp_state);
-                    float ab = fabsf(m->lp_state);
+                    m->lp_state2 += alpha * (m->lp_state - m->lp_state2);
+                    float ab = fabsf(m->lp_state2);
                     if (ab > bass_peak) bass_peak = ab;
-                    bass_sq += m->lp_state * m->lp_state;
+                    bass_sq += m->lp_state2 * m->lp_state2;
                 }
                 frame_count += (int)num_frames;
             } else if (!m->is_float && m->bits == 16) {
@@ -199,9 +202,10 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
                     full_sq += mono * mono;
 
                     m->lp_state += alpha * (mono - m->lp_state);
-                    float ab = fabsf(m->lp_state);
+                    m->lp_state2 += alpha * (m->lp_state - m->lp_state2);
+                    float ab = fabsf(m->lp_state2);
                     if (ab > bass_peak) bass_peak = ab;
-                    bass_sq += m->lp_state * m->lp_state;
+                    bass_sq += m->lp_state2 * m->lp_state2;
                 }
                 frame_count += (int)num_frames;
             }
@@ -215,35 +219,35 @@ static inline float AudioReactiveSample(AudioReactiveMonitor *m, int reactive_mo
 
     if (reactive_mode == REACTIVE_MUSIC) {
         float bass_rms = (frame_count > 0) ? sqrtf(bass_sq / (float)frame_count) : 0.0f;
-        float bass_sig = 0.55f * bass_peak + 0.45f * bass_rms;
+        float bass_sig = 0.75f * bass_rms + 0.25f * bass_peak;
 
         /* Slow-moving bass floor so kick/808 hits pop cleanly even in loud rap tracks */
         if (bass_sig > m->bass_floor)
             m->bass_floor = m->bass_floor * 0.992f + bass_sig * 0.008f;
         else
             m->bass_floor = m->bass_floor * 0.950f + bass_sig * 0.050f;
-        if (m->bass_floor < 0.006f)
-            m->bass_floor = 0.006f;
+        if (m->bass_floor < 0.005f)
+            m->bass_floor = 0.005f;
 
-        float min_gate = 0.045f - sens * 0.038f;
-        float ratio_mult = 1.65f - sens * 0.70f;
+        float min_gate = 0.035f - sens * 0.030f;
+        float ratio_mult = 1.55f - sens * 0.65f;
         float thresh = m->bass_floor * ratio_mult;
         if (min_gate > thresh)
             thresh = min_gate;
 
         float beat = bass_sig - thresh;
         if (beat > 0.0f) {
-            float span = 0.16f - sens * 0.11f;
+            float span = 0.14f - sens * 0.09f;
             if (span < 0.03f) span = 0.03f;
             target = beat / span;
             if (target > 1.0f) target = 1.0f;
         }
 
-        /* Instant attack on kick/bass hit, smooth beat decay */
+        /* Fast-but-smooth musical rise and fluid beat decay */
         if (target > m->envelope)
-            m->envelope = target;
+            m->envelope = m->envelope * 0.45f + target * 0.55f;
         else
-            m->envelope *= 0.86f;
+            m->envelope *= 0.90f;
     } else {
         /* REACTIVE_SFX: Gunfire / loud transient spikes with real body (rejects thin reload clicks) */
         float full_rms = (frame_count > 0) ? sqrtf(full_sq / (float)frame_count) : 0.0f;
