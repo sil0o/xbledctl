@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `59dcf95` — Smoother, Deeper Bass Isolation in Music Mode
+
+- **Commit:** `59dcf95`
+- **Modified Files:**
+  - `src/audio_reactive.h`, `src/main.cpp`
+- **Behavior:**
+  - Upgraded the **Music (Bass)** filter to a steeper double-stage ~110 Hz filter so vocals, snares, and mid-range sounds don't leak through and cause jittery flashes.
+  - Added a smoother musical pulse envelope and sub-step brightness blending so basslines and kick drums glide fluidly instead of stepping choppily.
+
+---
+
 ## `41ba005` — Gunshot Energy & Bass Check (Rejects Reload Clicks)
 
 - **Commit:** `41ba005`
