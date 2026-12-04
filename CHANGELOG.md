@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file, with the most r
 
 ---
 
+## `594151b` — Flicker-Free Music (Bass) Mode
+
+- **Commit:** `594151b`
+- **Modified Files:**
+  - `src/main.cpp`
+- **Behavior:**
+  - Removed sub-step brightness dithering from **Music (Bass)** mode while keeping the double-stage ~110 Hz bass filter and smooth fade envelope, eliminating the rapid level-switching flicker.
+
+---
+
 ## `59dcf95` — Smoother, Deeper Bass Isolation in Music Mode
 
 - **Commit:** `59dcf95`
