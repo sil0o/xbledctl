@@ -601,14 +601,9 @@ static DWORD WINAPI WorkerThread(LPVOID /*unused*/)
 
                 float pulse = AudioReactiveSample(&audio, REACTIVE_MUSIC, sens, false);
                 float curved = powf(pulse, 1.35f);
-                float exact_hw = (float)anim_target_hw * curved;
-                float val = exact_hw + anim_dither_err;
-                step_hw = (int)floorf(val + 0.5f);
-                if (step_hw < 0) step_hw = 0;
-                if (step_hw > anim_target_hw) step_hw = anim_target_hw;
-                anim_dither_err = val - (float)step_hw;
-                if (anim_dither_err > 1.0f) anim_dither_err = 1.0f;
-                if (anim_dither_err < -1.0f) anim_dither_err = -1.0f;
+                step_hw = (int)lroundf((float)anim_target_hw * curved);
+                if (step_hw > anim_target_hw)
+                    step_hw = anim_target_hw;
             } else {
                 float elapsed = (float)(GetTickCount64() - anim_start_tick) / 1000.0f;
                 float factor = 1.0f;
